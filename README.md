@@ -1,2 +1,9 @@
 # unifi-flow-exporter
-Read-only exporter that ships UniFi gateway traffic flows (blocked connections, region blocking, threat detections) to Loki or VictoriaLogs, with Prometheus metrics.
+
+A small, read-only exporter of UniFi gateway traffic flows. It polls the gateway's
+flow list and writes each flow as a JSON line to Loki-compatible stores and stdout,
+with Prometheus counters.
+
+**Status: pre-release.** Nothing here is usable yet.
+
+Licensed under the Apache License 2.0.

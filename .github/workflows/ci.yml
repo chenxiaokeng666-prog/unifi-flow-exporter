@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jetify-com/devbox-install-action@05e954310554b6122a26b4880d69937f61b1eb2e # v0.16.0
+        with:
+          enable-cache: true
+      - name: Check
+        run: devbox run check
+      - name: Build linux/amd64
+        run: devbox run -- env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/unifi-flow-exporter
+      - name: Build linux/arm64
+        run: devbox run -- env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/unifi-flow-exporter
