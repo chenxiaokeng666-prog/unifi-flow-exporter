@@ -144,7 +144,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, csrf := randHex(), randHex()
 	s.sessions[tok] = csrf
-	http.SetCookie(w, &http.Cookie{Name: "TOKEN", Value: tok, Path: "/", HttpOnly: true})
+	http.SetCookie(w, &http.Cookie{Name: "TOKEN", Value: tok, Path: "/", HttpOnly: true, Secure: true})
 	w.Header().Set("X-Csrf-Token", csrf)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{}`))

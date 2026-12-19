@@ -319,7 +319,12 @@ func TestEndToEndRestartWithState(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state.json")
 
 	first := start(t, gw, loki, "--state-file="+state)
-	waitFor(t, "5 lines", func() bool { return loki.count() == 5 })
+	// Wait for the poll to finish, not just for the lines to arrive: the state
+	// is saved after the output accepts the batch, and stopping in between is
+	// allowed to resend that batch (at-least-once).
+	waitFor(t, "5 lines and a finished poll", func() bool {
+		return loki.count() == 5 && first.sum("unifi_flow_exporter_last_success_timestamp_seconds") > 0
+	})
 	if code := first.stop(); code != 0 {
 		t.Fatalf("first run exit code %d", code)
 	}
