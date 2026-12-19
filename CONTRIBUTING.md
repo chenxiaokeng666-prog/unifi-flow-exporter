@@ -50,12 +50,14 @@ do not edit it by hand.
 ## Releases
 
 Release Please keeps a release pull request open on `main`; merging it creates the tag and the
-release, and the same workflow then builds and signs the artifacts. The release pull request is
-opened with the workflow token, and pull requests opened that way do not start other workflows, so
-it runs no checks. That is acceptable: the commits it contains were already checked on `main`, and
-the `publish` job runs the full check again on the tag before it builds anything. Do not make the
-`ci` jobs required status checks on `main`: the release pull request would wait for them forever
-(or need an administrator to merge it).
+release, and the same workflow then builds and signs the artifacts. The `publish` job runs the full
+check again on the tag before it builds anything.
+
+GitHub does not always start workflows for a pull request that another workflow opened with its
+own token. If the release pull request shows no checks, that is why: the commits it contains were
+already checked on `main`. For the same reason, do not make the `ci` jobs required status checks
+on `main` unless you have seen them run on a release pull request; otherwise it could wait for
+them forever (or need an administrator to merge it).
 
 ## Dependencies
 
