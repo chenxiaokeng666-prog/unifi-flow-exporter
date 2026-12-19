@@ -145,9 +145,10 @@ is a configuration error.
 - **API key** (`UFE_UNIFI_API_KEY`, or `UFE_UNIFI_API_KEY_FILE` pointing at a file). The exporter
   sends the key in the `X-API-KEY` header of each traffic-flows request. There is no login, session
   or logout, so nothing to renew and no account to lock with a wrong password. Choose it if you
-  prefer not to keep a password for the exporter. What access a key carries, and whether a
-  view-only account can create one, has not been checked: until it is, a key may grant more than
-  the view-only password does.
+  prefer not to keep a password for the exporter. On the one gateway tested, a view-only account
+  was offered no way to create a key, so the key had to come from an administrator account. What
+  access such a key carries has not been checked: assume it grants more than the view-only
+  password does.
 
 Neither the password nor the key is accepted as a flag. A key the gateway refuses (HTTP 401 or
 403) goes through the same back-off as a refused password.
