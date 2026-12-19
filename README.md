@@ -15,6 +15,17 @@ are on the [releases page](https://github.com/faradayfan/unifi-flow-exporter/rel
 
 Licensed under the Apache License 2.0.
 
+## Why this exists
+
+A UniFi gateway records every flow it blocks, and optionally every flow it allows, along with the
+policy that made the decision. You can see them on the Insights > Flows page, but the gateway does
+not send them to your own log store. Its SIEM export forwards activity logs only, and Ubiquiti's
+[documentation](https://help.ui.com/hc/en-us/articles/32201256219799-Traffic-Flows-and-Traffic-Logging-in-UniFi-Network)
+says: "Traffic Logs will be made available for SIEM integration in a future release."
+
+Until then, this exporter reads the flow records from the same local API the Flows page uses and
+writes them to a log store you choose.
+
 ## What it does
 
 - Reads the gateway's traffic-flows list (the data behind the flow view in the UniFi Network
