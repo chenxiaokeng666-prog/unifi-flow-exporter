@@ -216,8 +216,8 @@ func (w *wireFlow) flow() Flow {
 }
 
 type wireEnvelope struct {
-	Data       lenient[[]json.RawMessage] `json:"data"`
-	HasNext    flexBool                   `json:"has_next"`
-	OrMore     flexBool                   `json:"or_more"`
-	TotalCount flexInt                    `json:"total_element_count"`
+	Data       json.RawMessage `json:"data"`
+	HasNext    flexBool        `json:"has_next"`
+	OrMore     flexBool        `json:"or_more"`
+	TotalCount flexInt         `json:"total_element_count"`
 }

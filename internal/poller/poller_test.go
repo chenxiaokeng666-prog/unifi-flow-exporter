@@ -731,3 +731,128 @@ func TestMemoryStaysBounded(t *testing.T) {
 		t.Errorf("state file grew from %d (2h) to %d bytes (3h)", size2h, fi.Size())
 	}
 }
+
+// A gateway that always answers or_more must not make one poll send thousands
+// of requests: the poll has a budget of 200 and fails when it is spent.
+func TestOrMoreAlwaysIsBoundedAndFails(t *testing.T) {
+	src := &stubSource{fn: func(int, unifi.Query) (unifi.Page, error) {
+		return unifi.Page{OrMore: true}, nil
+	}}
+	h := &harness{clk: &clock{t: t0}, out: &recEmitter{}}
+	p, err := New(src, h.out, nil, opts(h.clk, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fmt.Sprint(p.st)
+	_, err = p.PollOnce(t.Context())
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if n, max := src.callCount(), 200+4*10; n > max {
+		t.Errorf("%d requests in one poll, want at most %d", n, max)
+	}
+	if after := fmt.Sprint(p.st); after != before {
+		t.Errorf("state changed: %s -> %s", before, after)
+	}
+}
+
+// A legitimate large window still succeeds within the budget; it also needs the
+// page loop to cross more than one page.
+func TestLargeWindowWithinBudget(t *testing.T) {
+	h := newHarness(t, "")
+	h.gw.SetCap(10000)
+	const n = 12500
+	for i := 0; i < n; i++ {
+		h.gw.Put(fakegw.NewFlow(fmt.Sprintf("f%05d", i), t0.Add(-4*time.Minute+time.Duration(i)*17*time.Millisecond), 1))
+	}
+	h.poll()
+	seen := map[string]int{}
+	for _, e := range h.out.take() {
+		seen[e.Flow.ID]++
+	}
+	if len(seen) != n {
+		t.Fatalf("delivered %d distinct records, want %d", len(seen), n)
+	}
+	for id, c := range seen {
+		if c != 1 {
+			t.Fatalf("%s delivered %d times", id, c)
+		}
+	}
+	if reqs := len(h.gw.Requests()); reqs > 240 {
+		t.Errorf("%d requests, want at most 240", reqs)
+	}
+}
+
+// If the gateway moves a record's time forward as its count grows, the entry
+// keeps the later time, so it is not pruned and re-emitted while still in the window.
+func TestMovedTimeKeepsLaterTime(t *testing.T) {
+	h := newHarness(t, "")
+	h.gw.Put(fakegw.NewFlow("a", t0.Add(-2*time.Minute), 2))
+	h.poll()
+	total := 0
+	for _, e := range h.out.take() {
+		total += e.CountDelta
+	}
+	h.clk.Advance(28 * time.Minute)
+	moved := fakegw.NewFlow("a", h.clk.Now().Add(-time.Minute), 5)
+	for i := 0; i < 30; i++ {
+		h.gw.Put(moved)
+		h.poll()
+		for _, e := range h.out.take() {
+			total += e.CountDelta
+		}
+		h.clk.Advance(time.Minute)
+	}
+	if total != 5 {
+		t.Fatalf("sum of count_delta = %d, want 5 (no re-emission)", total)
+	}
+}
+
+// The request budget grows with 1/page size: a small page size on a large
+// window needs many pages and must still succeed.
+func TestSmallPageSizeLargeWindowWithinBudget(t *testing.T) {
+	for _, c := range []struct{ pageSize, n int }{{50, 10001}, {100, 20000}} {
+		h := newHarness(t, "")
+		h.gw.SetCap(10000)
+		o := opts(h.clk, "")
+		o.PageSize = c.pageSize
+		p, err := New(h.cl, h.out, h.rec, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < c.n; i++ {
+			h.gw.Put(fakegw.NewFlow(fmt.Sprintf("f%05d", i), t0.Add(-4*time.Minute+time.Duration(i)*10*time.Millisecond), 1))
+		}
+		if _, err := p.PollOnce(t.Context()); err != nil {
+			t.Fatalf("page size %d, %d records: %v", c.pageSize, c.n, err)
+		}
+		if got := len(h.out.take()); got != c.n {
+			t.Fatalf("page size %d: delivered %d, want %d", c.pageSize, got, c.n)
+		}
+	}
+}
+
+// A count decrease must keep the later time too, or the entry is pruned while
+// the record is still in the window and then re-emitted as new.
+func TestDecreaseWithMovedTimeKeepsLaterTime(t *testing.T) {
+	h := newHarness(t, "")
+	h.gw.Put(fakegw.NewFlow("a", t0.Add(-2*time.Minute), 5))
+	h.poll()
+	total := 0
+	for _, e := range h.out.take() {
+		total += e.CountDelta
+	}
+	h.clk.Advance(28 * time.Minute)
+	moved := fakegw.NewFlow("a", h.clk.Now().Add(-time.Minute), 3)
+	for i := 0; i < 30; i++ {
+		h.gw.Put(moved)
+		h.poll()
+		for _, e := range h.out.take() {
+			total += e.CountDelta
+		}
+		h.clk.Advance(time.Minute)
+	}
+	if total != 5 {
+		t.Fatalf("sum of count_delta = %d, want 5 (no re-emission)", total)
+	}
+}

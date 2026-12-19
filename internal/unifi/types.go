@@ -14,7 +14,9 @@ type Config struct {
 	PathPrefix         string // "/proxy/network" or ""
 	Username, Password string
 	CAFile             string
-	InsecureSkipVerify bool
+	ServerName         string        // name the certificate is checked against (and sent as SNI); default: the host of BaseURL
+	CertFingerprint    string        // SHA-256 of the leaf certificate in hex (colons, case ignored); replaces chain and name checks
+	InsecureSkipVerify bool          // rejected together with CAFile or CertFingerprint
 	Timeout            time.Duration // per request, default 30s
 }
 
@@ -79,8 +81,16 @@ var ErrAuth = errors.New("unifi: authentication failed")
 type APIError struct {
 	Status int
 	Body   string // truncated to 512 bytes
+	// Msg replaces Body in the message when the status is fine but the answer is
+	// not (for example an unrecognised response shape); it reads "with ...". It
+	// never holds a body.
+	Msg string
 }
 
 func (e *APIError) Error() string {
+	if e.Msg != "" {
+		// No colon after the status: the log sanitiser strips everything after "HTTP nnn:".
+		return fmt.Sprintf("unifi: gateway answered HTTP %d %s", e.Status, e.Msg)
+	}
 	return fmt.Sprintf("unifi: gateway returned HTTP %d: %s", e.Status, e.Body)
 }

@@ -2,7 +2,10 @@ package unifi_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -191,7 +194,7 @@ func TestSecond401IsErrAuth(t *testing.T) {
 // A gateway that logs in fine but always answers 401 to the flow request.
 func TestRepeated401AfterLoginIsErrAuth(t *testing.T) {
 	logins := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/auth/login" {
 			logins++
 			w.Header().Set("X-Csrf-Token", "token")
@@ -200,7 +203,7 @@ func TestRepeated401AfterLoginIsErrAuth(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	c, err := unifi.New(unifi.Config{BaseURL: srv.URL, Username: testUser, Password: testPass})
+	c, err := unifi.New(unifi.Config{BaseURL: srv.URL, Username: testUser, Password: testPass, InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +232,7 @@ func TestAPIErrorCarriesStatus(t *testing.T) {
 // rawServer serves a fixed JSON body for the flow request, after a login.
 func rawServer(t *testing.T, body string) *unifi.Client {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/auth/login" {
 			w.Header().Set("X-Csrf-Token", "token")
 			return
@@ -238,7 +241,7 @@ func rawServer(t *testing.T, body string) *unifi.Client {
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
-	c, err := unifi.New(unifi.Config{BaseURL: srv.URL, Username: testUser, Password: testPass})
+	c, err := unifi.New(unifi.Config{BaseURL: srv.URL, Username: testUser, Password: testPass, InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +324,7 @@ func TestCAFileVerifies(t *testing.T) {
 	if !errors.As(err, &unknown) {
 		t.Fatalf("err = %v, want x509 unknown authority", err)
 	}
-	if !strings.Contains(err.Error(), "CA file") {
+	if !strings.Contains(err.Error(), "--unifi-ca-file") {
 		t.Fatalf("error does not mention the CA option: %v", err)
 	}
 	if strings.Contains(err.Error(), testPass) {
@@ -421,7 +424,7 @@ type recorder struct {
 func newRecorder(t *testing.T, h func(w http.ResponseWriter, r *http.Request)) *recorder {
 	t.Helper()
 	rec := &recorder{}
-	rec.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rec.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		rec.mu.Lock()
 		rec.reqs = append(rec.reqs, r.Method+" "+r.URL.Path)
@@ -441,7 +444,7 @@ func (r *recorder) requests() []string {
 
 func redirectClient(t *testing.T, baseURL string) *unifi.Client {
 	t.Helper()
-	c, err := unifi.New(unifi.Config{BaseURL: baseURL, PathPrefix: "/proxy/network", Username: testUser, Password: testPass})
+	c, err := unifi.New(unifi.Config{BaseURL: baseURL, PathPrefix: "/proxy/network", Username: testUser, Password: testPass, InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,5 +536,354 @@ func TestLogoutRedirectIsNotFollowed(t *testing.T) {
 	assertAPIStatus(t, c.Close(context.Background()), http.StatusFound)
 	if got := target.requests(); len(got) != 0 {
 		t.Fatalf("redirect target received %v", got)
+	}
+}
+
+func writeCA(t *testing.T, s *fakegw.Server) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(p, s.CACertPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func leafFingerprint(t *testing.T, s *fakegw.Server) string {
+	t.Helper()
+	block, _ := pem.Decode(s.CACertPEM())
+	sum := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestServerNameVerifies(t *testing.T) {
+	s := fakegw.New(t)
+	s.SetCredentials(testUser, testPass)
+	s.Put(fakegw.NewFlow("id-1", base, 1))
+	ca := writeCA(t, s)
+
+	// The fake's certificate is for 127.0.0.1 and example.com; connect by IP
+	// address but check the name example.com.
+	good, err := unifi.New(unifi.Config{BaseURL: s.URL, PathPrefix: "/proxy/network", Username: testUser, Password: testPass, CAFile: ca, ServerName: "example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page, err := good.Flows(context.Background(), site, unifi.Query{PageSize: 10}); err != nil || len(page.Flows) != 1 {
+		t.Fatalf("right name: %v %+v", err, page)
+	}
+
+	bad, err := unifi.New(unifi.Config{BaseURL: s.URL, PathPrefix: "/proxy/network", Username: testUser, Password: testPass, CAFile: ca, ServerName: "other.example.net"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = bad.Flows(context.Background(), site, unifi.Query{PageSize: 10})
+	var host x509.HostnameError
+	if !errors.As(err, &host) {
+		t.Fatalf("err = %v, want x509 hostname error", err)
+	}
+}
+
+func TestFingerprintPinAccepts(t *testing.T) {
+	s := fakegw.New(t)
+	s.SetCredentials(testUser, testPass)
+	s.Put(fakegw.NewFlow("id-1", base, 1))
+	fp := strings.ToUpper(leafFingerprint(t, s))
+	c, err := unifi.New(unifi.Config{BaseURL: s.URL, PathPrefix: "/proxy/network", Username: testUser, Password: testPass, CertFingerprint: fp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page, err := c.Flows(context.Background(), site, unifi.Query{PageSize: 10}); err != nil || len(page.Flows) != 1 {
+		t.Fatalf("pinned: %v %+v", err, page)
+	}
+}
+
+func TestFingerprintPinRejects(t *testing.T) {
+	s := fakegw.New(t)
+	s.SetCredentials(testUser, testPass)
+	other := strings.Repeat("ab", 32)
+	c, err := unifi.New(unifi.Config{BaseURL: s.URL, PathPrefix: "/proxy/network", Username: testUser, Password: testPass, CertFingerprint: other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Flows(context.Background(), site, unifi.Query{PageSize: 10})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "fingerprint") {
+		t.Fatalf("error does not name the fingerprint option: %v", err)
+	}
+	if strings.Contains(err.Error(), testPass) {
+		t.Fatal("error leaks password")
+	}
+	if reqs := s.Requests(); len(reqs) != 0 {
+		t.Fatalf("requests reached the server: %v", reqs)
+	}
+}
+
+func TestBadFingerprintAndConflictingTLSOptionsRejected(t *testing.T) {
+	for name, cfg := range map[string]unifi.Config{
+		"short":      {BaseURL: "https://192.0.2.1", CertFingerprint: "abcd"},
+		"not hex":    {BaseURL: "https://192.0.2.1", CertFingerprint: strings.Repeat("zz", 32)},
+		"skip + pin": {BaseURL: "https://192.0.2.1", CertFingerprint: strings.Repeat("ab", 32), InsecureSkipVerify: true},
+		"skip + CA":  {BaseURL: "https://192.0.2.1", CAFile: "/nonexistent", InsecureSkipVerify: true},
+		"pin + CA":   {BaseURL: "https://192.0.2.1", CertFingerprint: strings.Repeat("ab", 32), CAFile: "/nonexistent"},
+	} {
+		if _, err := unifi.New(cfg); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestPrefixAndBaseURLNormalised(t *testing.T) {
+	for name, mod := range map[string]func(*unifi.Config, string){
+		"trailing slashes": func(c *unifi.Config, u string) { c.BaseURL = u + "//"; c.PathPrefix = "/proxy/network/" },
+		"no leading slash": func(c *unifi.Config, u string) { c.BaseURL = u + "/"; c.PathPrefix = "proxy/network" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fakegw.New(t)
+			s.Put(fakegw.NewFlow("id-1", base, 1))
+			c := newClient(t, s, func(cfg *unifi.Config) { mod(cfg, s.URL) })
+			page, err := c.Flows(context.Background(), site, unifi.Query{PageSize: 10})
+			if err != nil || len(page.Flows) != 1 {
+				t.Fatalf("%v %+v", err, page)
+			}
+			want := []string{"POST /api/auth/login", "POST /proxy/network/v2/api/site/default/traffic-flows"}
+			if got := s.Requests(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("requests = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestEmptySiteRejected(t *testing.T) {
+	s := fakegw.New(t)
+	c := newClient(t, s, nil)
+	if _, err := c.Flows(context.Background(), "", unifi.Query{PageSize: 10}); err == nil {
+		t.Fatal("expected an error for an empty site")
+	}
+	if reqs := s.Requests(); len(reqs) != 0 {
+		t.Fatalf("requests reached the server: %v", reqs)
+	}
+}
+
+func TestHTTPBaseURLRejected(t *testing.T) {
+	rec := newRecorder(t, func(w http.ResponseWriter, r *http.Request) {})
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("plain-http server received %s %s", r.Method, r.URL.Path)
+	}))
+	defer plain.Close()
+	pin := strings.Repeat("ab", 32)
+	for name, cfg := range map[string]unifi.Config{
+		"plain":            {BaseURL: plain.URL},
+		"with pin":         {BaseURL: plain.URL, CertFingerprint: pin},
+		"with insecure":    {BaseURL: plain.URL, InsecureSkipVerify: true},
+		"with server name": {BaseURL: plain.URL, ServerName: "example.com"},
+		"upper case":       {BaseURL: strings.Replace(plain.URL, "http://", "HTTP://", 1)},
+		"no scheme":        {BaseURL: "192.0.2.1"},
+		"ftp":              {BaseURL: "ftp://192.0.2.1"},
+	} {
+		cfg.Username, cfg.Password = testUser, testPass
+		c, err := unifi.New(cfg)
+		if err == nil {
+			_, _ = c.Flows(context.Background(), site, unifi.Query{})
+			t.Errorf("%s: unifi.New accepted a non-https URL", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "https") {
+			t.Errorf("%s: error does not say https is required: %v", name, err)
+		}
+		if strings.Contains(err.Error(), testPass) {
+			t.Errorf("%s: error leaks the password", name)
+		}
+	}
+	if got := rec.requests(); len(got) != 0 {
+		t.Errorf("requests = %v", got)
+	}
+}
+
+// An unrecognised 200 body must fail the poll, never read as "no flows".
+func TestUnrecognisedResponseShapeIsAPIError(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty object":  `{}`,
+		"error object":  `{"error":"x"}`,
+		"null data":     `{"data":null}`,
+		"renamed key":   `{"flows":[],"hasNext":true}`,
+		"data wrong":    `{"data":"oops"}`,
+		"html":          `<html><body>login</body></html>`,
+		"json null":     `null`,
+		"top-level arr": `[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := rawServer(t, body)
+			_, err := c.Flows(context.Background(), site, unifi.Query{})
+			var ae *unifi.APIError
+			if !errors.As(err, &ae) || ae.Status != 200 {
+				t.Fatalf("err = %v, want *APIError with status 200", err)
+			}
+			if !strings.Contains(err.Error(), "unexpected response shape") || !strings.Contains(err.Error(), "200") {
+				t.Errorf("message = %q", err)
+			}
+			if strings.Contains(err.Error(), "oops") || strings.Contains(err.Error(), "<html>") || strings.Contains(err.Error(), `"x"`) {
+				t.Errorf("message includes the body: %q", err)
+			}
+		})
+	}
+}
+
+func TestEmptyDataArrayIsAValidEmptyPage(t *testing.T) {
+	c := rawServer(t, `{"data":[]}`)
+	page, err := c.Flows(context.Background(), site, unifi.Query{})
+	if err != nil || len(page.Flows) != 0 {
+		t.Fatalf("page = %+v, err = %v", page, err)
+	}
+}
+
+func TestUntrustedCertificateHintOrder(t *testing.T) {
+	s := fakegw.New(t)
+	c := newClient(t, s, func(cfg *unifi.Config) { cfg.InsecureSkipVerify = false })
+	_, err := c.Flows(context.Background(), site, unifi.Query{})
+	if err == nil {
+		t.Fatal("expected a certificate error")
+	}
+	msg := err.Error()
+	fp := strings.Index(msg, "--unifi-cert-fingerprint")
+	ca := strings.Index(msg, "--unifi-ca-file")
+	sn := strings.Index(msg, "--unifi-server-name")
+	skip := strings.Index(msg, "--unifi-insecure-skip-verify")
+	if fp < 0 || ca < 0 || sn < 0 || skip < 0 || fp >= ca || ca >= sn || sn >= skip {
+		t.Fatalf("hint order wrong (fingerprint %d, ca %d, server name %d, skip %d): %s", fp, ca, sn, skip, msg)
+	}
+	if !strings.Contains(msg[skip:], "unsafe") && !strings.Contains(msg[:skip], "unsafe") {
+		t.Errorf("skip-verify not described as unsafe: %s", msg)
+	}
+}
+
+func TestCAFileReadErrorNamesTheOption(t *testing.T) {
+	_, err := unifi.New(unifi.Config{BaseURL: "https://192.0.2.1", CAFile: filepath.Join(t.TempDir(), "missing.pem")})
+	if err == nil || !strings.Contains(err.Error(), "--unifi-ca-file") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// The read-only guarantee is enforced by the client's transport, not by its
+// callers: anything but a POST to the login, logout or traffic-flows path is
+// refused before it is sent.
+func TestTransportRefusesEverythingElse(t *testing.T) {
+	s := fakegw.New(t)
+	c := newClient(t, s, nil)
+	rt := c.Transport()
+	do := func(method, path string) error {
+		req, err := http.NewRequestWithContext(context.Background(), method, s.URL+path, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	for _, r := range []struct{ method, path string }{
+		{"GET", "/api/auth/login"},
+		{"PUT", "/proxy/network/v2/api/site/default/traffic-flows"},
+		{"DELETE", "/proxy/network/v2/api/site/default/traffic-flows"},
+		{"GET", "/proxy/network/v2/api/site/default/traffic-flows"},
+		{"POST", "/proxy/network/api/s/default/cmd/stamgr"},
+		{"POST", "/proxy/network/v2/api/site/a/b/traffic-flows"},
+		{"POST", "/proxy/network/v2/api/site//traffic-flows"},
+		{"POST", "/v2/api/site/default/traffic-flows"},
+		{"POST", "/proxy/network/v2/api/site/default/traffic-flows/extra"},
+		{"POST", "/proxy/network/v2/api/site/default/traffic-flows?x=1"},
+		{"POST", "/api/auth/login/"},
+		{"POST", "/api/auth/other"},
+	} {
+		if err := do(r.method, r.path); err == nil {
+			t.Errorf("%s %s was not refused", r.method, r.path)
+		}
+	}
+	if got := s.Requests(); len(got) != 0 {
+		t.Fatalf("gateway received %v, want nothing", got)
+	}
+	// The three allowed requests still work.
+	if _, err := c.Flows(context.Background(), site, unifi.Query{}); err != nil {
+		t.Fatalf("allowed requests must still work: %v", err)
+	}
+	if err := c.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Requests(); len(got) != 3 {
+		t.Fatalf("requests = %v, want login, flows, logout", got)
+	}
+}
+
+func TestTransportAllowsEscapedSite(t *testing.T) {
+	var paths []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.EscapedPath())
+		w.Header().Set("X-Csrf-Token", "token")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := unifi.New(unifi.Config{BaseURL: srv.URL, Username: testUser, Password: testPass, InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Flows(context.Background(), "My_site-2", unifi.Query{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[1] != "/v2/api/site/My_site-2/traffic-flows" {
+		t.Fatalf("paths = %v", paths)
+	}
+}
+
+func TestNewRejectsBaseURLWithPath(t *testing.T) {
+	_, err := unifi.New(unifi.Config{BaseURL: "https://192.0.2.1/unifi"})
+	if err == nil || !strings.Contains(err.Error(), "--unifi-url") || !strings.Contains(err.Error(), "--unifi-path-prefix") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := unifi.New(unifi.Config{BaseURL: "https://192.0.2.1/"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Bypasses of the allow-list: odd site segments, an opaque URL, a Host override
+// and another host. None may reach the gateway.
+func TestTransportRefusesBypasses(t *testing.T) {
+	s := fakegw.New(t)
+	c := newClient(t, s, nil)
+	rt := c.Transport()
+	good := s.URL + "/proxy/network/v2/api/site/default/traffic-flows"
+	mk := func(url string) *http.Request {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	reqs := map[string]*http.Request{}
+	for name, seg := range map[string]string{"dot": ".", "dotdot": "..", "enc dotdot": "%2e%2e", "enc slash": "a%2Fb", "enc backslash": "a%5Cb", "space": "a%20b", "dot name": "a.b"} {
+		reqs["site "+name] = mk(s.URL + "/proxy/network/v2/api/site/" + seg + "/traffic-flows")
+	}
+	op := mk(good)
+	op.URL.Opaque = "//" + op.URL.Host + "/proxy/network/api/s/default/cmd/stamgr"
+	reqs["opaque"] = op
+	hostReq := mk(good)
+	hostReq.Host = "other.example.net"
+	reqs["host override"] = hostReq
+	other := fakegw.New(t) // a reachable gateway on another host:port
+	reqs["other host"] = mk(other.URL + "/proxy/network/v2/api/site/default/traffic-flows")
+	defer func() {
+		if got := other.Requests(); len(got) != 0 {
+			t.Errorf("other host received %v", got)
+		}
+	}()
+	for name, req := range reqs {
+		resp, err := rt.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Errorf("%s was not refused", name)
+		}
+	}
+	if got := s.Requests(); len(got) != 0 {
+		t.Fatalf("gateway received %v", got)
 	}
 }

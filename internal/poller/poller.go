@@ -68,6 +68,9 @@ const (
 	defaultPageSize = 1000
 	minSplit        = time.Second
 	maxTotal        = 10000 // the gateway's cap on a listing
+	// A poll may send 200 gateway requests plus four times the pages a full
+	// listing needs at the page size (pages and window splits together).
+	baseRequests = 200
 )
 
 // Poller polls a Source and emits events.
@@ -158,6 +161,11 @@ func (p *Poller) PollOnce(ctx context.Context) (Stats, error) {
 	return stats, err
 }
 
+// requestBudget is the most gateway requests one poll may send.
+func (p *Poller) requestBudget() int {
+	return baseRequests + 4*((maxTotal+p.opt.PageSize-1)/p.opt.PageSize)
+}
+
 func (p *Poller) poll(ctx context.Context) (Stats, error) {
 	now := p.opt.Now().UTC()
 	floor := p.st.Floor
@@ -177,8 +185,9 @@ func (p *Poller) poll(ctx context.Context) (Stats, error) {
 
 	flows := map[string]unifi.Flow{}
 	skipped := 0
+	requests := 0
 	if !to.Before(from) {
-		if err := p.fetch(ctx, from, to, flows, &skipped); err != nil {
+		if err := p.fetch(ctx, from, to, flows, &skipped, &requests); err != nil {
 			return stats, err
 		}
 	}
@@ -204,10 +213,10 @@ func (p *Poller) poll(ctx context.Context) (Stats, error) {
 			stats.New++
 		case count > prev.Count:
 			evs = append(evs, Event{Site: p.opt.Site, Flow: f, CountDelta: count - prev.Count, Update: true})
-			updates = append(updates, update{f.ID, entry{count, prev.Time}})
+			updates = append(updates, update{f.ID, entry{count, maxTime(prev.Time, f.Time)}})
 			stats.Updated++
 		case count < prev.Count:
-			updates = append(updates, update{f.ID, entry{count, prev.Time}})
+			updates = append(updates, update{f.ID, entry{count, maxTime(prev.Time, f.Time)}})
 			decreased++
 		}
 	}
@@ -261,11 +270,15 @@ func (p *Poller) poll(ctx context.Context) (Stats, error) {
 // fetch reads every page for [from, to] into out (keeping the highest count per
 // id). When the gateway reports more records than it will list, the window is
 // split at its midpoint, down to one second.
-func (p *Poller) fetch(ctx context.Context, from, to time.Time, out map[string]unifi.Flow, skipped *int) error {
+func (p *Poller) fetch(ctx context.Context, from, to time.Time, out map[string]unifi.Flow, skipped, requests *int) error {
 	var got []unifi.Flow
 	skip := 0
 	maxPages := maxTotal/p.opt.PageSize + 2
 	for pn := 0; ; pn++ {
+		if budget := p.requestBudget(); *requests >= budget {
+			return fmt.Errorf("poller: this poll needed more than %d gateway requests and was stopped, nothing was delivered: either the gateway keeps reporting more records than it lists, or --page-size (%d) is too small for the volume", budget, p.opt.PageSize)
+		}
+		*requests++
 		page, err := p.src.Flows(ctx, p.opt.Site, unifi.Query{
 			From: from, To: to, PageNumber: pn, PageSize: p.opt.PageSize,
 			Actions: p.opt.Actions, Risks: p.opt.Risks, Directions: p.opt.Directions, PolicyTypes: p.opt.PolicyTypes,
@@ -275,10 +288,10 @@ func (p *Poller) fetch(ctx context.Context, from, to time.Time, out map[string]u
 		}
 		if page.OrMore && to.Sub(from) >= minSplit {
 			mid := from.Add(to.Sub(from) / 2).Truncate(time.Millisecond)
-			if err := p.fetch(ctx, from, mid, out, skipped); err != nil {
+			if err := p.fetch(ctx, from, mid, out, skipped, requests); err != nil {
 				return err
 			}
-			return p.fetch(ctx, mid.Add(time.Millisecond), to, out, skipped)
+			return p.fetch(ctx, mid.Add(time.Millisecond), to, out, skipped, requests)
 		}
 		skip += page.Skipped
 		got = append(got, page.Flows...)

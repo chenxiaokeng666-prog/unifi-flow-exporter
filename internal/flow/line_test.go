@@ -144,7 +144,7 @@ func TestHashDropsNames(t *testing.T) {
 
 func TestDropOmitsIdentity(t *testing.T) {
 	m := decode(t, Map(ev(fullFlow()), Options{ClientIdentity: "drop", Destinations: "keep"}).JSON())
-	for _, k := range []string{"src_name", "src_hostname", "src_mac", "src_ip"} {
+	for _, k := range []string{"src_name", "src_hostname", "src_mac", "src_ip", "src_oui"} {
 		if _, ok := m[k]; ok {
 			t.Fatalf("%s present", k)
 		}
@@ -431,5 +431,63 @@ func TestHashNormalisesInput(t *testing.T) {
 	a, b := mk("02:00:00:AA:BB:CC", "FD00::ABC"), mk(" 02:00:00:aa:bb:cc ", "fd00::abc")
 	if a["src_mac"] != b["src_mac"] || a["src_ip"] != b["src_ip"] {
 		t.Fatalf("spellings differ: %v vs %v", a, b)
+	}
+}
+
+// ipsFlow is a flow with every destination-describing free-text field set.
+func ipsFlow() unifi.Flow {
+	f := fullFlow()
+	f.IPS = &unifi.IPS{
+		Signature: "EXAMPLE sig tracker.example.com", SignatureID: 2000001, SignatureClass: "trojan", CategoryName: "malware",
+		Description: "connection to tracker.example.com", PotentialRisk: "High", RelevantCVE: "CVE-0000-0000", AffectedProduct: "Example Product",
+	}
+	return f
+}
+
+func TestDestinationModesOmitIPSDescription(t *testing.T) {
+	for _, mode := range []string{"no-domains", "region-only"} {
+		m := decode(t, Map(ev(ipsFlow()), Options{ClientIdentity: "keep", Destinations: mode}).JSON())
+		if _, ok := m["ips_description"]; ok {
+			t.Errorf("%s: ips_description present", mode)
+		}
+		for k, v := range map[string]any{
+			"ips_signature": "EXAMPLE sig tracker.example.com", "ips_signature_id": 2000001.0, "ips_signature_class": "trojan",
+			"ips_category": "malware", "app": "443", "app_category": "12", "service": "https",
+		} {
+			if m[k] != v {
+				t.Errorf("%s: %s = %v, want %v (it stays)", mode, k, m[k], v)
+			}
+		}
+	}
+	m := decode(t, Map(ev(ipsFlow()), keep()).JSON())
+	if m["ips_description"] != "connection to tracker.example.com" {
+		t.Errorf("keep: ips_description = %v", m["ips_description"])
+	}
+}
+
+// On a local flow both ends are local: a MAC-less end with a global IPv6
+// address must not stay in clear. 2001:db8::/32 is the documentation range;
+// the fixture scan only looks at IPv4 addresses and MACs, so it passes.
+func TestLocalDirectionTreatsBothEndsAsLocal(t *testing.T) {
+	global := "2001:db8::5"
+	for _, mode := range []string{"hash", "drop"} {
+		f := unifi.Flow{ID: "l6", Time: t0, Action: "blocked", Direction: "local", Count: 1,
+			Source:      unifi.Endpoint{IP: global, ClientName: "example-laptop"},
+			Destination: unifi.Endpoint{IP: "10.0.0.8"}}
+		raw := string(Map(ev2(f), Options{ClientIdentity: mode, Destinations: "keep", HashKey: []byte("k")}).JSON())
+		if v := hasClear(raw, global, "example-laptop"); v != "" {
+			t.Errorf("%s: local flow leaks %s: %s", mode, v, raw)
+		}
+	}
+}
+
+func TestDropOmitsOUIHashKeepsIt(t *testing.T) {
+	m := decode(t, Map(ev(fullFlow()), Options{ClientIdentity: "hash", Destinations: "keep", HashKey: []byte("k")}).JSON())
+	if m["src_oui"] != "Example Corp" {
+		t.Errorf("hash: src_oui = %v", m["src_oui"])
+	}
+	m = decode(t, Map(ev(fullFlow()), Options{ClientIdentity: "drop", Destinations: "keep"}).JSON())
+	if _, ok := m["src_oui"]; ok {
+		t.Error("drop: src_oui present")
 	}
 }

@@ -153,10 +153,12 @@ func isPrivate(ip string) bool {
 }
 
 // localEnds reports which ends of the flow are the local (client) side: the
-// source of an outgoing flow, the destination of an incoming one, and on any
-// other direction every endpoint with a MAC or a private address.
+// source of an outgoing flow, the destination of an incoming one, both ends of a
+// local flow, and on any other direction every endpoint with a MAC or a private address.
 func localEnds(f unifi.Flow) (src, dst bool) {
 	switch {
+	case strings.EqualFold(f.Direction, "local"):
+		return true, true // traffic between local networks: both ends are local by definition
 	case strings.EqualFold(f.Direction, "outgoing"):
 		return true, false
 	case strings.EqualFold(f.Direction, "incoming"):
@@ -172,6 +174,9 @@ func applyPrivacy(l *Line, f unifi.Flow, o Options) {
 	if o.ClientIdentity == IdentityHash || o.ClientIdentity == IdentityDrop {
 		// Source names are identity on every flow.
 		l.SrcName, l.SrcHostname = "", ""
+		if o.ClientIdentity == IdentityDrop {
+			l.SrcOUI = "" // the vendor of the client's network card
+		}
 		srcLocal, dstLocal := localEnds(f)
 		if srcLocal {
 			l.SrcIP, l.SrcMAC = identity(o, f.Source.IP), identity(o, f.Source.MAC)
@@ -184,6 +189,8 @@ func applyPrivacy(l *Line, f unifi.Flow, o Options) {
 	// Destinations: apply to the outside end.
 	if o.Destinations == DestinationsNoDomains || o.Destinations == DestinationsRegionOnly {
 		l.DstDomains = nil
+		// Free text from the gateway that routinely names the destination.
+		l.IPSDescription = ""
 	}
 	if o.Destinations == DestinationsRegionOnly {
 		if incoming {
