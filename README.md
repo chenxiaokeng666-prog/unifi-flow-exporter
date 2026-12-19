@@ -1,5 +1,9 @@
 # unifi-flow-exporter
 
+[![CI](https://github.com/faradayfan/unifi-flow-exporter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/faradayfan/unifi-flow-exporter/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/faradayfan/unifi-flow-exporter)](https://github.com/faradayfan/unifi-flow-exporter/releases/latest)
+[![License](https://img.shields.io/github/license/faradayfan/unifi-flow-exporter)](LICENSE)
+
 A small, read-only exporter of UniFi gateway traffic flows. It logs in to the gateway, polls the
 list of traffic flows once a minute, and writes each flow as one JSON line to Loki, VictoriaLogs
 (through its Loki endpoint) or standard output. It also serves Prometheus metrics.
