@@ -4,8 +4,10 @@ A small, read-only exporter of UniFi gateway traffic flows. It logs in to the ga
 list of traffic flows once a minute, and writes each flow as one JSON line to Loki, VictoriaLogs
 (through its Loki endpoint) or standard output. It also serves Prometheus metrics.
 
-**Status: pre-release.** Version 0.1.0 has not been published yet. Until it is, the image and
-binaries named below do not exist; build from source with `docker build .` or `go build ./cmd/unifi-flow-exporter`.
+**Status: early release.** It has been tested against one gateway model, and it reads an endpoint
+that Ubiquiti does not document and may change in any Network release. See
+[docs/compatibility.md](docs/compatibility.md) for what has been tested. Signed images and binaries
+are on the [releases page](https://github.com/faradayfan/unifi-flow-exporter/releases).
 
 Licensed under the Apache License 2.0.
 
