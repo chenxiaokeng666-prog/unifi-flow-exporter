@@ -1,0 +1,49 @@
+# Example. Allows the exporter to reach the gateway, the log store and DNS,
+# and nothing else; allows Prometheus to scrape it. Adjust the addresses and
+# selectors to your cluster. Needs a CNI that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: unifi-flow-exporter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: unifi-flow-exporter
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 9108
+          protocol: TCP
+  egress:
+    # The gateway.
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.1/32
+      ports:
+        - port: 443
+          protocol: TCP
+    # The log store. This address must be the one the Deployment's UFE_LOKI_URL
+    # resolves to. For a log store inside the cluster, use a podSelector instead.
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.10/32
+      ports:
+        - port: 3100
+          protocol: TCP
+    # DNS, needed only when a URL uses a host name.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

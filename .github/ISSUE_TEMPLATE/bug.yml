@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste real flow data, IP addresses, MAC addresses, host names, passwords or
+        tokens.** Replace them with invented values (192.0.2.x, 02:00:00:..., example-laptop).
+        Report security problems privately: see SECURITY.md.
+  - type: input
+    id: gateway
+    attributes:
+      label: Gateway model
+      placeholder: for example a UniFi gateway model name
+    validations:
+      required: true
+  - type: input
+    id: network-version
+    attributes:
+      label: UniFi Network application version
+    validations:
+      required: true
+  - type: input
+    id: exporter-version
+    attributes:
+      label: Exporter version
+      description: Output of `unifi-flow-exporter --version`.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: Output of `unifi-flow-exporter --print-config`, which masks secrets. Replace real addresses first.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: Error and warning lines from the exporter, with real addresses and names replaced.
+      render: text

@@ -1,0 +1,8 @@
+.git
+.devbox
+.superpowers
+.github
+dist
+docs
+deploy
+*.md

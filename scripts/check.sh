@@ -21,4 +21,10 @@ govulncheck ./...
 echo "== fixture privacy scan"
 scripts/check-fixtures.sh
 scripts/check-fixtures_test.sh
+echo "== README option table"
+scripts/gen-readme-table.sh --check
+echo "== goreleaser check"
+goreleaser check
+echo "== kubernetes manifests"
+kubeconform -strict -summary deploy/kubernetes
 echo "all checks passed"

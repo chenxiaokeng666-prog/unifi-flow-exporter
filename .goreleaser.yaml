@@ -1,0 +1,88 @@
+# GoReleaser runs from .github/workflows/release.yml after Release Please has
+# created the tag and the GitHub release. It adds binaries, checksums, SBOMs,
+# signatures and the container image to that release; it writes no changelog.
+version: 2
+project_name: unifi-flow-exporter
+
+builds:
+  - id: unifi-flow-exporter
+    main: ./cmd/unifi-flow-exporter
+    binary: unifi-flow-exporter
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/faradayfan/unifi-flow-exporter/internal/version.version={{ .Version }}
+
+archives:
+  - id: unifi-flow-exporter
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: faradayfan
+    name: unifi-flow-exporter
+  # Release Please already created the release and wrote its notes.
+  mode: keep-existing
+
+# One SBOM per archive (syft), one for the image (buildx, see dockers_v2).
+sboms:
+  - artifacts: archive
+
+# Keyless cosign signature over checksums.txt; the OIDC token comes from the
+# workflow's id-token permission.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --yes
+      - --bundle=${signature}
+      - ${artifact}
+    output: true
+
+dockers_v2:
+  - id: image
+    ids: [unifi-flow-exporter]
+    dockerfile: Dockerfile
+    images:
+      - ghcr.io/faradayfan/unifi-flow-exporter
+    tags:
+      - "{{ .Version }}"
+      - latest
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    flags:
+      - --target=release
+    sbom: true
+    labels:
+      org.opencontainers.image.title: unifi-flow-exporter
+      org.opencontainers.image.source: https://github.com/faradayfan/unifi-flow-exporter
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: Apache-2.0
+
+# Keyless cosign signature on the image, by digest.
+docker_signs:
+  - cmd: cosign
+    artifacts: images
+    args:
+      - sign
+      - --yes
+      - ${artifact}@${digest}
+    output: true

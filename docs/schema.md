@@ -26,7 +26,7 @@ Each flow event is written as one line of JSON. Keys appear in the order below. 
 | `src_mac` | string | local source | Identity (hashed or omitted) |
 | `src_name` | string (client name, else device name) | known client or device | Identity `hash`/`drop` (omitted); `region-only` on incoming flows |
 | `src_hostname` | string | known client | Identity `hash`/`drop` (omitted); `region-only` on incoming flows |
-| `src_oui` | string | known client | none (kept in every mode) |
+| `src_oui` | string | known client | Identity `drop` (omitted); kept under `hash` |
 | `src_region` | string, country code | outside source | none |
 | `src_network` | string | local source | |
 | `src_zone` | string | when sent | |
@@ -45,7 +45,8 @@ Each flow event is written as one line of JSON. Keys appear in the order below. 
 | `duration_ms` | int | when sent | |
 | `flow_start_time`, `flow_end_time` | string, RFC 3339 UTC | when sent | |
 | `in_network`, `out_network` | string (network name, else id) | when sent | |
-| `ips_signature`, `ips_signature_id`, `ips_signature_class`, `ips_category`, `ips_risk`, `ips_cve`, `ips_affected_product`, `ips_description` | string (`ips_signature_id` int) | intrusion-prevention flows only | |
+| `ips_signature`, `ips_signature_id`, `ips_signature_class`, `ips_category`, `ips_risk`, `ips_cve`, `ips_affected_product` | string (`ips_signature_id` int) | intrusion-prevention flows only | none |
+| `ips_description` | string | intrusion-prevention flows only | Destinations `no-domains` and `region-only` (omitted) |
 
 ## Privacy modes
 
@@ -53,7 +54,8 @@ The local end of a flow (the client side) is:
 
 - the source of an `outgoing` flow;
 - the destination of an `incoming` flow;
-- on any other direction (`local`, empty, unknown): every endpoint that has a MAC address or a
+- both ends of a `local` flow, whatever their addresses;
+- on any other direction (empty, unknown): every endpoint that has a MAC address or a
   private address (private, loopback or link-local, IPv4 or IPv6).
 
 Direction is compared without regard to case. Consequences:
@@ -62,10 +64,13 @@ Direction is compared without regard to case. Consequences:
   HMAC-SHA256(key, value), stable for a given key. The value is trimmed and lower-cased before
   hashing, so `02:00:00:AA:BB:CC` and `02:00:00:aa:bb:cc` give the same result. Source names
   (`src_name`, `src_hostname`) and the local end's name are omitted; `src_oui` is kept.
-- `drop`: the same fields are omitted instead of hashed.
-- On a `local` flow both ends are usually local, so both are hashed or dropped.
-- `no-domains` omits `dst_domains`. `region-only` also omits the outside end's IP, port, MAC and
-  name and keeps its region. On an incoming flow the outside end is the source, so these rules
+- `drop`: the same fields are omitted instead of hashed, and `src_oui` is omitted too.
+- On a `local` flow both ends are local, so both are hashed or dropped.
+- `no-domains` omits `dst_domains` and `ips_description`. `region-only` omits those and also the
+  outside end's IP, port, MAC and name, and keeps its region. What remains in both modes: `app`,
+  `app_category`, `service`, the policy fields, and `ips_signature`, `ips_signature_id`,
+  `ips_signature_class`, `ips_category`, `ips_risk`, `ips_cve` and `ips_affected_product`.
+- For `region-only`: on an incoming flow the outside end is the source, so these rules
   apply to the `src_*` fields and the identity rules to the local `dst_*` fields. On any other
   direction, including `local`, `region-only` omits the destination's address fields
   (`dst_ip`, `dst_port`, `dst_mac`, `dst_name`).
@@ -84,6 +89,8 @@ growth). `count` is the record's running total at that moment.
 
 ## Totals
 
-- Connections: sum `count_delta`. Each connection is counted once however often its record is
-  re-emitted.
+- Connections, without duplicates: the maximum `count` per `flow_id`. A line delivered twice (a
+  retried batch, a restart) has the same `count` both times, so the maximum is not affected.
+- Connections, as a rate, when duplicates are acceptable: sum `count_delta`. A repeated line is
+  counted twice; log stores such as VictoriaLogs do not remove identical lines.
 - Records: count distinct `flow_id`.

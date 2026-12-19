@@ -1,0 +1,36 @@
+# Example. Put the gateway password in ./secrets/unifi_password (one line, no
+# quotes) and the user name in ./secrets/unifi_username, readable by uid 65532
+# or by everyone, then:  docker compose up -d
+services:
+  unifi-flow-exporter:
+    # Replace with the current release.
+    image: ghcr.io/faradayfan/unifi-flow-exporter:0.1.0
+    restart: unless-stopped
+    environment:
+      UFE_UNIFI_URL: https://192.0.2.1
+      # See "Certificates" in the README for the command that prints this.
+      UFE_UNIFI_CERT_FINGERPRINT: REPLACE-WITH-SHA256-FINGERPRINT
+      UFE_UNIFI_USERNAME_FILE: /run/secrets/unifi_username
+      UFE_UNIFI_PASSWORD_FILE: /run/secrets/unifi_password
+      UFE_OUTPUT: loki
+      UFE_LOKI_URL: http://loki.example.net:3100
+    secrets:
+      - unifi_username
+      - unifi_password
+    volumes:
+      - state:/data
+    ports:
+      - "127.0.0.1:9108:9108"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+secrets:
+  unifi_username:
+    file: ./secrets/unifi_username
+  unifi_password:
+    file: ./secrets/unifi_password
+
+volumes:
+  state:
