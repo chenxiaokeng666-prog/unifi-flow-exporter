@@ -68,7 +68,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 
 	client, err := unifi.New(unifi.Config{
-		BaseURL: cfg.UnifiURL, PathPrefix: cfg.PathPrefix, Username: cfg.Username, Password: cfg.Password,
+		BaseURL: cfg.UnifiURL, PathPrefix: cfg.PathPrefix, Username: cfg.Username, Password: cfg.Password, APIKey: cfg.APIKey,
 		CAFile: cfg.CAFile, ServerName: cfg.ServerName, CertFingerprint: cfg.CertFingerprint,
 		InsecureSkipVerify: cfg.InsecureSkipVerify,
 	})
@@ -209,7 +209,7 @@ func (r logRecorder) StateError(kind string) {
 }
 
 // authBackoff protects the account from lock-out: after the gateway refuses
-// the credentials, it is not contacted again until a wait has passed. The wait
+// the credentials (or the API key), it is not contacted again until a wait has passed. The wait
 // starts at base and doubles up to max; a successful call resets it.
 type authBackoff struct {
 	src       poller.Source
@@ -233,7 +233,7 @@ func (a *authBackoff) Flows(ctx context.Context, site string, q unifi.Query) (un
 	a.mu.Lock()
 	if wait := a.next.Sub(a.now()); wait > 0 {
 		a.mu.Unlock()
-		return unifi.Page{}, fmt.Errorf("%w: waiting %s before the next login attempt", unifi.ErrAuth, roundWait(wait))
+		return unifi.Page{}, fmt.Errorf("%w: waiting %s before the next attempt", unifi.ErrAuth, roundWait(wait))
 	}
 	a.mu.Unlock()
 
@@ -251,7 +251,7 @@ func (a *authBackoff) Flows(ctx context.Context, site string, q unifi.Query) (un
 			a.delay = min(a.delay*2, a.max)
 		}
 		a.next = a.now().Add(a.delay)
-		a.log.Warn("gateway refused or rate-limited the login; the next login attempt waits", "wait", a.delay.String())
+		a.log.Warn("gateway refused or rate-limited the credentials; the next attempt waits", "wait", a.delay.String())
 	}
 	return page, err
 }

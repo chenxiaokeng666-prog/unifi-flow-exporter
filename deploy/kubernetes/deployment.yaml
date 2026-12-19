@@ -42,6 +42,11 @@ spec:
               value: /secrets/username
             - name: UFE_UNIFI_PASSWORD_FILE
               value: /secrets/password
+            # Alternative: an API key instead of the user name and password above
+            # (use one way or the other, not both; remove the two entries above).
+            # Lightly tested; see docs/compatibility.md.
+            # - name: UFE_UNIFI_API_KEY_FILE
+            #   value: /secrets/api-key
             - name: UFE_OUTPUT
               value: loki
             - name: UFE_LOKI_URL

@@ -14,6 +14,7 @@ const (
 	testHashKey  = "example-hash-key-2718"
 	testBearer   = "example-bearer-1618"
 	testLokiPass = "example-loki-pass-1414"
+	testAPIKey   = "test-key-not-real"
 )
 
 func env(m map[string]string) func(string) string {
@@ -493,4 +494,140 @@ func TestSiteCharactersValidated(t *testing.T) {
 		mustMention(t, loadErr(t, []string{"--site=" + s}, minimal()), "--site")
 	}
 	load(t, []string{"--site=My_site-2"}, minimal())
+}
+
+// apiKeyEnv is a valid environment that authenticates with an API key.
+func apiKeyEnv() map[string]string {
+	return map[string]string{"UFE_UNIFI_URL": "https://192.0.2.1", "UFE_UNIFI_API_KEY": testAPIKey}
+}
+
+func TestAPIKeyAlone(t *testing.T) {
+	o := load(t, nil, apiKeyEnv())
+	if o.APIKey != testAPIKey || o.Username != "" || o.Password != "" {
+		t.Fatalf("got key %q user %q pass %q", o.APIKey, o.Username, o.Password)
+	}
+}
+
+func TestAPIKeyFromFileTrimsNewline(t *testing.T) {
+	m := apiKeyEnv()
+	delete(m, "UFE_UNIFI_API_KEY")
+	m["UFE_UNIFI_API_KEY_FILE"] = "/run/secrets/key"
+	read := func(p string) ([]byte, error) {
+		if p != "/run/secrets/key" {
+			t.Errorf("read %q", p)
+		}
+		return []byte(testAPIKey + "\n"), nil
+	}
+	o, err := Load(nil, env(m), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.APIKey != testAPIKey {
+		t.Fatalf("key = %q, want the file content without its trailing newline", o.APIKey)
+	}
+}
+
+func TestAPIKeyAndVariableAndFileBothSet(t *testing.T) {
+	m := apiKeyEnv()
+	m["UFE_UNIFI_API_KEY_FILE"] = "/run/secrets/key"
+	mustMention(t, loadErr(t, nil, m), "UFE_UNIFI_API_KEY", "UFE_UNIFI_API_KEY_FILE")
+}
+
+func TestAPIKeyWithPasswordOrUsernameRejected(t *testing.T) {
+	for name, extra := range map[string]map[string]string{
+		"password":          {"UFE_UNIFI_PASSWORD": testPassword},
+		"username":          {"UFE_UNIFI_USERNAME": "example-user"},
+		"username+password": {"UFE_UNIFI_USERNAME": "example-user", "UFE_UNIFI_PASSWORD": testPassword},
+	} {
+		m := apiKeyEnv()
+		for k, v := range extra {
+			m[k] = v
+		}
+		err := loadErr(t, nil, m)
+		mustMention(t, err, "UFE_UNIFI_API_KEY", "UFE_UNIFI_USERNAME", "UFE_UNIFI_PASSWORD")
+		for _, secret := range []string{testAPIKey, testPassword} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s: error repeats a secret: %v", name, err)
+			}
+		}
+	}
+	err := loadErr(t, []string{"--unifi-username=flag-user"}, apiKeyEnv())
+	mustMention(t, err, "UFE_UNIFI_API_KEY")
+}
+
+func TestNoCredentialsMentionsBothWays(t *testing.T) {
+	m := map[string]string{"UFE_UNIFI_URL": "https://192.0.2.1"}
+	mustMention(t, loadErr(t, nil, m), "UFE_UNIFI_API_KEY", "UFE_UNIFI_USERNAME", "UFE_UNIFI_PASSWORD")
+}
+
+func TestAPIKeyFlagDoesNotExist(t *testing.T) {
+	for _, arg := range []string{"--api-key=" + testAPIKey, "--unifi-api-key=" + testAPIKey, "--unifi-api-key"} {
+		err := loadErr(t, []string{arg}, apiKeyEnv())
+		mustMention(t, err, "UFE_UNIFI_API_KEY")
+		if strings.Contains(err.Error(), testAPIKey) {
+			t.Errorf("%s: error repeats the key: %v", arg, err)
+		}
+	}
+}
+
+func TestMaskedHidesAPIKey(t *testing.T) {
+	o := load(t, nil, apiKeyEnv())
+	for name, text := range map[string]string{"Masked": o.Masked(), "Usage": Usage(), "logPairs": strings.Join(o.logPairs(), " ")} {
+		if strings.Contains(text, testAPIKey) {
+			t.Errorf("%s contains the key:\n%s", name, text)
+		}
+	}
+	if !strings.Contains(o.Masked(), "unifi-api-key = ***") {
+		t.Errorf("masked config does not show the key as set:\n%s", o.Masked())
+	}
+	if strings.Contains(load(t, nil, minimal()).Masked(), "unifi-api-key = ***") {
+		t.Error("the key is shown as set when it is not")
+	}
+}
+
+func TestMalformedAPIKeyRejected(t *testing.T) {
+	// Non-ASCII bytes are rejected: a key is an ASCII token, and a stray byte
+	// is far more likely a paste or encoding mistake than part of a key.
+	for name, key := range map[string]string{
+		"spaces only":      "   ",
+		"tab only":         "\t",
+		"internal newline": "test-key-not-real\nextra",
+		"internal tab":     "test-key\tnot-real",
+		"control byte":     "test-key\x01not-real",
+		"non-ASCII":        "test-key-n\u00f6t-real",
+		"leading space":    " test-key-not-real",
+		"internal space":   "test-key not-real",
+	} {
+		m := apiKeyEnv()
+		m["UFE_UNIFI_API_KEY"] = key
+		err := loadErr(t, nil, m)
+		mustMention(t, err, "UFE_UNIFI_API_KEY")
+		if strings.Contains(err.Error(), "not-real") || strings.Contains(err.Error(), "extra") {
+			t.Errorf("%s: error quotes the key: %v", name, err)
+		}
+	}
+}
+
+func TestMalformedAPIKeyFromFileRejected(t *testing.T) {
+	m := apiKeyEnv()
+	delete(m, "UFE_UNIFI_API_KEY")
+	m["UFE_UNIFI_API_KEY_FILE"] = "/run/secrets/key"
+	for name, content := range map[string]string{"internal newline": testAPIKey + "\nextra\n", "blank": " \n"} {
+		read := func(string) ([]byte, error) { return []byte(content), nil }
+		_, err := Load(nil, env(m), read)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if strings.Contains(err.Error(), "extra") || strings.Contains(err.Error(), testAPIKey) {
+			t.Errorf("%s: error quotes the key: %v", name, err)
+		}
+	}
+	for _, content := range []string{testAPIKey + "\n", testAPIKey + "\r\n"} {
+		read := func(string) ([]byte, error) { return []byte(content), nil }
+		o, err := Load(nil, env(m), read)
+		if err != nil || o.APIKey != testAPIKey {
+			t.Errorf("%q: key %q err %v", content, o.APIKey, err)
+		}
+	}
 }

@@ -128,3 +128,38 @@ func TestSerialisesGatewayShape(t *testing.T) {
 		t.Error("traffic_data.bytes_total missing")
 	}
 }
+
+func TestAPIKeyMode(t *testing.T) {
+	s := fakegw.New(t)
+	s.SetAPIKey("test-key-not-real")
+	body := `{"pageSize":10}`
+	for name, hdr := range map[string]map[string]string{
+		"missing":    nil,
+		"wrong":      {"X-API-KEY": "test-key-wrong"},
+		"empty":      {"X-API-KEY": ""},
+		"lower case": {"X-API-KEY": "TEST-KEY-NOT-REAL"},
+	} {
+		if resp, _ := do(t, http.MethodPost, s.URL+flowURLPath, body, hdr); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s key: status = %d, want 401", name, resp.StatusCode)
+		}
+	}
+	// A session does not stand in for the key once a key is configured.
+	cookie, csrf := login(t, s)
+	if resp, _ := do(t, http.MethodPost, s.URL+flowURLPath, body, map[string]string{"Cookie": cookie, "X-Csrf-Token": csrf}); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("session without key: status = %d, want 401", resp.StatusCode)
+	}
+	// The right key needs no cookie and no CSRF token.
+	if resp, _ := do(t, http.MethodPost, s.URL+flowURLPath, body, map[string]string{"X-API-KEY": "test-key-not-real"}); resp.StatusCode != http.StatusOK {
+		t.Errorf("right key: status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestRequestHeadersAreRecorded(t *testing.T) {
+	s := fakegw.New(t)
+	s.SetAPIKey("test-key-not-real")
+	do(t, http.MethodPost, s.URL+flowURLPath, `{"pageSize":10}`, map[string]string{"X-API-KEY": "test-key-not-real"})
+	h := s.RequestHeaders()
+	if len(h) != 1 || h[0].Get("X-Api-Key") != "test-key-not-real" {
+		t.Fatalf("headers = %v", h)
+	}
+}

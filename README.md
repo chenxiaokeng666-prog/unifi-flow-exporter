@@ -44,7 +44,7 @@ writes them to a log store you choose.
 - It does not capture packets. It exports what the gateway's flow list contains, as the gateway
   reports it. Which gateways and Network versions work is in [docs/compatibility.md](docs/compatibility.md).
 - It reads one site of one gateway. Run one exporter per gateway or site.
-- It logs in with a user name and password. API keys are not supported.
+- It authenticates with a user name and password, or with an API key (see [Authentication](#authentication)). The API key option has not yet been run against a real gateway.
 - It has no configuration file (flags and environment variables only), no include or exclude
   lists, and no per-client metrics.
 - It is not highly available: run a single replica (see [Delivery guarantees](#delivery-guarantees)).
@@ -134,6 +134,28 @@ kubectl -n unifi-flow-exporter apply -f deploy/kubernetes/deployment.yaml \
 The state file is on a 16Mi `emptyDir`. That survives a container restart but not a move to another
 node; use a PersistentVolumeClaim if you want it to.
 
+## Authentication
+
+There are two ways to authenticate to the gateway. Set one, not both: setting both, or neither,
+is a configuration error.
+
+- **User name and password** (`UFE_UNIFI_USERNAME` and `UFE_UNIFI_PASSWORD`). The exporter logs in,
+  keeps a session and logs in again when it expires. This is the recommended setup, because the
+  account can be a view-only user (see below).
+- **API key** (`UFE_UNIFI_API_KEY`, or `UFE_UNIFI_API_KEY_FILE` pointing at a file). The exporter
+  sends the key in the `X-API-KEY` header of each traffic-flows request. There is no login, session
+  or logout, so nothing to renew and no account to lock with a wrong password. Choose it if you
+  prefer not to keep a password for the exporter. What access a key carries, and whether a
+  view-only account can create one, has not been checked: until it is, a key may grant more than
+  the view-only password does.
+
+Neither the password nor the key is accepted as a flag. A key the gateway refuses (HTTP 401 or
+403) goes through the same back-off as a refused password.
+
+> **Partly verified.** The exporter has been run once in key mode against one gateway model, for
+> a few minutes, with a key created by an administrator account. What access a key carries is
+> unverified; see [docs/compatibility.md](docs/compatibility.md).
+
 ## Creating a view-only UniFi user
 
 Create a local user on the gateway with a view-only role for the Network application (not an
@@ -147,7 +169,8 @@ interval at first, doubling up to 30 minutes, which reduces the risk of locking 
 
 Give the user name and password by environment variable or file, never by flag (the exporter
 refuses a password flag): `UFE_UNIFI_USERNAME` and `UFE_UNIFI_PASSWORD`, or
-`UFE_UNIFI_USERNAME_FILE` and `UFE_UNIFI_PASSWORD_FILE` pointing at files.
+`UFE_UNIFI_USERNAME_FILE` and `UFE_UNIFI_PASSWORD_FILE` pointing at files. To use an API key
+instead, see [Authentication](#authentication).
 
 On a UniFi OS gateway the default `--unifi-path-prefix` (`/proxy/network`) is right. For a
 standalone controller, which has no such prefix, set it to `/`. An empty `UFE_UNIFI_PATH_PREFIX`
@@ -221,8 +244,9 @@ beats the environment, and the environment beats the default. Run `unifi-flow-ex
 | unifi-url | `--unifi-url` | `UFE_UNIFI_URL` |  | Address of the gateway, for example `https://192.0.2.1`. Required. |
 | unifi-path-prefix | `--unifi-path-prefix` | `UFE_UNIFI_PATH_PREFIX` | `/proxy/network` | Path in front of the gateway's network API; set to `/` for a standalone controller (an empty value means unset). |
 | site | `--site` | `UFE_SITE` | `default` | UniFi site to read. |
-| unifi-username | `--unifi-username` | `UFE_UNIFI_USERNAME` or `UFE_UNIFI_USERNAME_FILE` |  | Gateway user name. Required. Shown masked in the configuration. |
-| unifi-password |  | `UFE_UNIFI_PASSWORD` or `UFE_UNIFI_PASSWORD_FILE` |  | Gateway password. Required. Environment or file only, never a flag. |
+| unifi-username | `--unifi-username` | `UFE_UNIFI_USERNAME` or `UFE_UNIFI_USERNAME_FILE` |  | Gateway user name. Required unless an API key is set. Shown masked in the configuration. |
+| unifi-password |  | `UFE_UNIFI_PASSWORD` or `UFE_UNIFI_PASSWORD_FILE` |  | Gateway password. Required unless an API key is set. Environment or file only, never a flag. |
+| unifi-api-key |  | `UFE_UNIFI_API_KEY` or `UFE_UNIFI_API_KEY_FILE` |  | Gateway API key, used instead of the user name and password (set one way or the other, not both). Sent in the `X-API-KEY` header; the exporter does not log in. Environment or file only, never a flag. |
 | unifi-ca-file | `--unifi-ca-file` | `UFE_UNIFI_CA_FILE` |  | PEM file with the CA certificate that signed the gateway's certificate. |
 | unifi-server-name | `--unifi-server-name` | `UFE_UNIFI_SERVER_NAME` |  | Name the gateway's certificate is checked against when it differs from the host in the URL, for example `unifi.local` while connecting by IP address. |
 | unifi-cert-fingerprint | `--unifi-cert-fingerprint` | `UFE_UNIFI_CERT_FINGERPRINT` |  | SHA-256 of the gateway's leaf certificate in hex (colons and case ignored). When set, the connection is accepted only if the presented certificate matches exactly; chain and name checks are replaced by that match. |

@@ -1,6 +1,11 @@
 # Example. Put the gateway password in ./secrets/unifi_password (one line, no
 # quotes) and the user name in ./secrets/unifi_username, readable by uid 65532
 # or by everyone, then:  docker compose up -d
+#
+# Alternative: an API key instead of the user name and password (use one way
+# or the other, not both). Lightly tested; see docs/compatibility.md. Put the
+# key in ./secrets/unifi_api_key, drop the username and password lines, and
+# uncomment the lines marked "api key" below.
 services:
   unifi-flow-exporter:
     # Replace with the current release.
@@ -12,11 +17,13 @@ services:
       UFE_UNIFI_CERT_FINGERPRINT: REPLACE-WITH-SHA256-FINGERPRINT
       UFE_UNIFI_USERNAME_FILE: /run/secrets/unifi_username
       UFE_UNIFI_PASSWORD_FILE: /run/secrets/unifi_password
+      # api key: UFE_UNIFI_API_KEY_FILE: /run/secrets/unifi_api_key
       UFE_OUTPUT: loki
       UFE_LOKI_URL: http://loki.example.net:3100
     secrets:
       - unifi_username
       - unifi_password
+      # api key: - unifi_api_key
     volumes:
       - state:/data
     ports:
@@ -31,6 +38,8 @@ secrets:
     file: ./secrets/unifi_username
   unifi_password:
     file: ./secrets/unifi_password
+  # api key: unifi_api_key:
+  # api key:   file: ./secrets/unifi_api_key
 
 volumes:
   state:

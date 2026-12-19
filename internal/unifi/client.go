@@ -47,13 +47,16 @@ func New(cfg Config) (*Client, error) {
 	}
 	// Credentials are sent to this URL: only https is allowed, with no opt-out.
 	if u.Scheme != "https" {
-		return nil, errors.New("unifi: base URL must use https (the login would send the password in clear text)")
+		return nil, errors.New("unifi: base URL must use https (the password or API key would travel in clear text)")
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultTimeout
 	}
 	if strings.Trim(u.Path, "/") != "" {
 		return nil, errors.New("unifi: --unifi-url must not contain a path: give only the address (https://host:port) and set --unifi-path-prefix for a path in front of the API")
+	}
+	if cfg.APIKey != "" && (cfg.Username != "" || cfg.Password != "") {
+		return nil, errors.New("unifi: an API key cannot be combined with a user name or password")
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	cfg.PathPrefix = strings.TrimRight(cfg.PathPrefix, "/")
@@ -64,9 +67,14 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return nil, err
+	// In key mode there is no session: no cookie jar, so a Set-Cookie from the
+	// gateway is never replayed.
+	var jar http.CookieJar
+	if cfg.APIKey == "" {
+		jar, err = cookiejar.New(nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &Client{
 		cfg:  cfg,
@@ -75,9 +83,9 @@ func New(cfg Config) (*Client, error) {
 			Jar:     jar,
 			Timeout: cfg.Timeout,
 			// Never follow redirects: the client sends only its three POSTs, and a
-			// 307/308 would replay the credentials to another host.
+			// 307/308 would replay the credentials (or the API key) to another host.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			Transport:     &allowTransport{prefix: cfg.PathPrefix, host: u.Host, next: &http.Transport{TLSClientConfig: tlsCfg}},
+			Transport:     &allowTransport{prefix: cfg.PathPrefix, host: u.Host, keyMode: cfg.APIKey != "", next: &http.Transport{TLSClientConfig: tlsCfg}},
 		},
 	}, nil
 }
@@ -120,6 +128,25 @@ func (c *Client) Flows(ctx context.Context, site string, q Query) (Page, error) 
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if c.cfg.APIKey != "" {
+		// The key travels with the request: no login, session or CSRF token.
+		status, raw, err := c.post(ctx, path, body)
+		if err != nil {
+			return Page{}, err
+		}
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return Page{}, fmt.Errorf("%w: gateway refused the API key (HTTP %d)", ErrAuth, status)
+		case http.StatusTooManyRequests:
+			// Joins the 401/403 back-off, like a rate-limited login.
+			return Page{}, fmt.Errorf("%w: gateway rate-limited the request (HTTP 429)", ErrAuth)
+		}
+		if status != http.StatusOK {
+			return Page{}, &APIError{Status: status, Body: truncate(raw)}
+		}
+		return decodePage(status, raw)
+	}
 
 	if !c.loggedIn {
 		if err := c.login(ctx); err != nil {
@@ -214,7 +241,7 @@ func (c *Client) post(ctx context.Context, path string, body []byte) (int, []byt
 		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if t := resp.Header.Get("X-Updated-Csrf-Token"); t != "" {
+	if t := resp.Header.Get("X-Updated-Csrf-Token"); t != "" && c.cfg.APIKey == "" {
 		c.csrf = t
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBody))
@@ -231,7 +258,9 @@ func (c *Client) do(ctx context.Context, path string, body []byte) (*http.Respon
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if c.csrf != "" {
+	if c.cfg.APIKey != "" {
+		req.Header.Set("X-API-KEY", c.cfg.APIKey)
+	} else if c.csrf != "" {
 		req.Header.Set("X-Csrf-Token", c.csrf)
 	}
 	resp, err := c.http.Do(req)
@@ -250,10 +279,13 @@ func ValidSite(s string) bool { return siteName.MatchString(s) }
 // allowTransport enforces the read-only guarantee: it refuses, without sending
 // anything, every request that is not a POST to exactly the login path, the
 // logout path or the traffic-flows path of one site under the configured prefix.
+// With an API key (keyMode) the login and logout paths are refused too, so the
+// key header can only ever go to the traffic-flows path of the gateway.
 type allowTransport struct {
-	prefix string // normalised: "" or "/something"
-	host   string
-	next   http.RoundTripper
+	prefix  string // normalised: "" or "/something"
+	host    string
+	keyMode bool
+	next    http.RoundTripper
 }
 
 func (t *allowTransport) allowed(req *http.Request) bool {
@@ -262,7 +294,7 @@ func (t *allowTransport) allowed(req *http.Request) bool {
 	}
 	switch p := req.URL.EscapedPath(); p {
 	case "/api/auth/login", "/api/auth/logout":
-		return true
+		return !t.keyMode
 	default:
 		const lead, tail = "/v2/api/site/", "/traffic-flows"
 		site, ok := strings.CutPrefix(p, t.prefix+lead)
@@ -279,7 +311,7 @@ func (t *allowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return nil, fmt.Errorf("unifi: refusing %s %s: the exporter is read-only and sends only the login, logout and traffic-flows requests", req.Method, req.URL.EscapedPath())
+		return nil, fmt.Errorf("unifi: refusing %s %s: the exporter is read-only and sends only the traffic-flows request (and, with a user name and password, the login and logout requests)", req.Method, req.URL.EscapedPath())
 	}
 	return t.next.RoundTrip(req)
 }

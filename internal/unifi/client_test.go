@@ -887,3 +887,224 @@ func TestTransportRefusesBypasses(t *testing.T) {
 		t.Fatalf("gateway received %v", got)
 	}
 }
+
+// ---- API key mode ----
+
+const testKey = "test-key-not-real"
+
+func keyClient(t *testing.T, baseURL string) *unifi.Client {
+	t.Helper()
+	c, err := unifi.New(unifi.Config{BaseURL: baseURL, PathPrefix: "/proxy/network", APIKey: testKey, InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestAPIKeyFlowsWithoutLoginOrLogout(t *testing.T) {
+	s := fakegw.New(t)
+	s.SetAPIKey(testKey)
+	s.Put(fakegw.NewFlow("id-1", base, 1))
+	c := keyClient(t, s.URL)
+	ctx := context.Background()
+	for range 2 {
+		page, err := c.Flows(ctx, site, unifi.Query{PageSize: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Flows) != 1 {
+			t.Fatalf("flows = %d, want 1", len(page.Flows))
+		}
+	}
+	if err := c.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"POST /proxy/network/v2/api/site/default/traffic-flows", "POST /proxy/network/v2/api/site/default/traffic-flows"}
+	if got := s.Requests(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("requests = %v, want only flow requests (no login, no logout)", got)
+	}
+	for _, h := range s.RequestHeaders() {
+		if h.Get("X-Api-Key") != testKey {
+			t.Errorf("X-API-KEY = %q", h.Get("X-Api-Key"))
+		}
+		if h.Get("Cookie") != "" || h.Get("X-Csrf-Token") != "" {
+			t.Errorf("key mode sent a session cookie or CSRF token: %v", h)
+		}
+	}
+}
+
+func TestAPIKeyWrongKeyIsErrAuthWithoutKeyInError(t *testing.T) {
+	s := fakegw.New(t)
+	s.SetAPIKey("test-key-other")
+	c := keyClient(t, s.URL)
+	_, err := c.Flows(context.Background(), site, unifi.Query{PageSize: 10})
+	if !errors.Is(err, unifi.ErrAuth) {
+		t.Fatalf("err = %v, want ErrAuth", err)
+	}
+	for _, bad := range []string{testKey, "test-key-other"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("error contains a key: %v", err)
+		}
+	}
+	if !strings.Contains(err.Error(), "API key") {
+		t.Errorf("error does not say the key was refused: %v", err)
+	}
+	if strings.Contains(err.Error(), "username") || strings.Contains(err.Error(), "password") {
+		t.Errorf("error talks about a password in key mode: %v", err)
+	}
+	if got := s.Requests(); len(got) != 1 {
+		t.Fatalf("requests = %v, want one (no re-login)", got)
+	}
+}
+
+func TestAPIKey403IsErrAuth(t *testing.T) {
+	gw := newRecorder(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "forbidden", http.StatusForbidden) })
+	_, err := keyClient(t, gw.srv.URL).Flows(context.Background(), site, unifi.Query{})
+	if !errors.Is(err, unifi.ErrAuth) {
+		t.Fatalf("err = %v, want ErrAuth", err)
+	}
+	if got := gw.requests(); len(got) != 1 {
+		t.Fatalf("requests = %v, want one", got)
+	}
+}
+
+func TestAPIKeyOtherFailuresAreAPIErrorsWithoutKey(t *testing.T) {
+	gw := newRecorder(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", http.StatusInternalServerError) })
+	_, err := keyClient(t, gw.srv.URL).Flows(context.Background(), site, unifi.Query{})
+	assertAPIStatus(t, err, http.StatusInternalServerError)
+	if strings.Contains(err.Error(), testKey) {
+		t.Errorf("error contains the key: %v", err)
+	}
+}
+
+func TestAPIKeyRedirectIsNotFollowedAndKeyNotForwarded(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		target := newRecorder(t, func(w http.ResponseWriter, r *http.Request) {})
+		gw := newRecorder(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.srv.URL+"/proxy/network/v2/api/site/default/traffic-flows", code)
+		})
+		_, err := keyClient(t, gw.srv.URL).Flows(context.Background(), site, unifi.Query{})
+		assertAPIStatus(t, err, code)
+		if got := target.requests(); len(got) != 0 {
+			t.Fatalf("%d: redirect target received %v", code, got)
+		}
+		if strings.Contains(err.Error(), testKey) {
+			t.Errorf("error contains the key: %v", err)
+		}
+	}
+}
+
+func TestAPIKeyHeaderOnlyOnFlowsPost(t *testing.T) {
+	var got http.Header
+	gw := newRecorder(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	})
+	if _, err := keyClient(t, gw.srv.URL).Flows(context.Background(), site, unifi.Query{}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Get("X-Api-Key") != testKey {
+		t.Fatalf("X-API-KEY = %q", got.Get("X-Api-Key"))
+	}
+	if got.Get("Authorization") != "" || got.Get("Cookie") != "" {
+		t.Errorf("unexpected credentials headers: %v", got)
+	}
+}
+
+func TestAPIKeyTransportAllowsOnlyFlows(t *testing.T) {
+	s := fakegw.New(t)
+	s.SetAPIKey(testKey)
+	c := keyClient(t, s.URL)
+	rt := c.Transport()
+	do := func(method, url string) error {
+		req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-API-KEY", testKey)
+		resp, err := rt.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	other := fakegw.New(t)
+	for _, r := range []struct{ method, url string }{
+		{"POST", s.URL + "/api/auth/login"},
+		{"POST", s.URL + "/api/auth/logout"},
+		{"GET", s.URL + "/proxy/network/v2/api/site/default/traffic-flows"},
+		{"POST", s.URL + "/proxy/network/api/s/default/cmd/stamgr"},
+		{"POST", s.URL + "/proxy/network/v2/api/site/default/traffic-flows?x=1"},
+		{"POST", other.URL + "/proxy/network/v2/api/site/default/traffic-flows"},
+	} {
+		if err := do(r.method, r.url); err == nil {
+			t.Errorf("%s %s was not refused in key mode", r.method, r.url)
+		}
+	}
+	if got := s.Requests(); len(got) != 0 {
+		t.Fatalf("gateway received %v, want nothing", got)
+	}
+	if got := other.Requests(); len(got) != 0 {
+		t.Fatalf("other host received %v, want nothing", got)
+	}
+	if err := do("POST", s.URL+"/proxy/network/v2/api/site/default/traffic-flows"); err != nil {
+		t.Fatalf("the flows request must still work: %v", err)
+	}
+}
+
+func TestAPIKeyAndPasswordTogetherRejected(t *testing.T) {
+	_, err := unifi.New(unifi.Config{BaseURL: "https://192.0.2.1", APIKey: testKey, Username: testUser, Password: testPass})
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if strings.Contains(err.Error(), testKey) || strings.Contains(err.Error(), testPass) {
+		t.Errorf("error repeats a secret: %v", err)
+	}
+}
+
+// A gateway that answers a key request with a cookie and a CSRF token must not
+// turn key mode into session mode: later requests carry neither.
+func TestAPIKeyModeIgnoresCookiesAndCSRFTokens(t *testing.T) {
+	var mu sync.Mutex
+	var seen []http.Header
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		mu.Unlock()
+		http.SetCookie(w, &http.Cookie{Name: "TOKEN", Value: "example-session", Path: "/"})
+		w.Header().Set("X-Updated-Csrf-Token", "example-csrf")
+		w.Header().Set("X-Csrf-Token", "example-csrf")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := keyClient(t, srv.URL)
+	for range 3 {
+		if _, err := c.Flows(context.Background(), site, unifi.Query{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("requests = %d", len(seen))
+	}
+	for i, h := range seen {
+		if h.Get("Cookie") != "" || h.Get("X-Csrf-Token") != "" {
+			t.Errorf("request %d carried a cookie or CSRF token: %v", i+1, h)
+		}
+		if h.Get("X-Api-Key") != testKey {
+			t.Errorf("request %d lost the key", i+1)
+		}
+	}
+}
+
+func TestAPIKey429IsErrAuth(t *testing.T) {
+	gw := newRecorder(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "slow down", http.StatusTooManyRequests) })
+	_, err := keyClient(t, gw.srv.URL).Flows(context.Background(), site, unifi.Query{})
+	if !errors.Is(err, unifi.ErrAuth) {
+		t.Fatalf("err = %v, want ErrAuth", err)
+	}
+	if strings.Contains(err.Error(), testKey) {
+		t.Errorf("error contains the key: %v", err)
+	}
+}

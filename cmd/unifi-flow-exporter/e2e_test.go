@@ -680,3 +680,179 @@ func TestEndToEndLokiLabels(t *testing.T) {
 		}
 	}
 }
+
+// ---- API key authentication ----
+
+const gwKey = "test-key-not-real"
+
+// startKey runs the exporter with the stdout output and an API key (and no user name or password).
+func startKey(t *testing.T, gw *fakegw.Server, envs map[string]string, extra ...string) *exporter {
+	t.Helper()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, gw.CACertPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{
+		"--unifi-url=" + gw.URL, "--unifi-ca-file=" + ca, "--listen=127.0.0.1:0",
+		"--poll-interval=" + interval, "--output=stdout", "--log-level=debug",
+	}, extra...)
+	all := map[string]string{"UFE_UNIFI_API_KEY": gwKey}
+	for k, v := range envs {
+		all[k] = v
+	}
+	return startArgs(t, args, all)
+}
+
+const flowRequest = "POST /proxy/network/v2/api/site/default/traffic-flows"
+
+func TestEndToEndAPIKey(t *testing.T) {
+	gw := fakegw.New(t)
+	gw.SetAPIKey(gwKey)
+	newFlows(gw, 1, 1)
+	e := startKey(t, gw, nil)
+	waitFor(t, "2 lines", func() bool { return len(e.stdoutLines()) == 2 })
+	e.waitPolls(3)
+	_, metrics := e.get("/metrics")
+	if code := e.stop(); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	reqs := gw.Requests()
+	if len(reqs) == 0 {
+		t.Fatal("no requests")
+	}
+	for _, r := range reqs {
+		if r != flowRequest {
+			t.Errorf("unexpected request %q: key mode must send only the flows request (no login, no logout)", r)
+		}
+	}
+	for _, text := range []string{e.stderr.String(), e.stdout.String(), metrics} {
+		if strings.Contains(text, gwKey) {
+			t.Errorf("output contains the API key:\n%s", text)
+		}
+	}
+}
+
+func TestEndToEndAPIKeyFromFileWithNewline(t *testing.T) {
+	gw := fakegw.New(t)
+	gw.SetAPIKey(gwKey)
+	newFlows(gw, 1)
+	keyFile := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(keyFile, []byte(gwKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, gw.CACertPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := startArgs(t, []string{
+		"--unifi-url=" + gw.URL, "--unifi-ca-file=" + ca, "--listen=127.0.0.1:0", "--poll-interval=" + interval, "--output=stdout",
+	}, map[string]string{"UFE_UNIFI_API_KEY_FILE": keyFile})
+	waitFor(t, "the flow", func() bool { return len(e.stdoutLines()) == 1 })
+	_ = e.stop()
+}
+
+func TestEndToEndAPIKeyWrongKeyBacksOff(t *testing.T) {
+	gw := fakegw.New(t)
+	gw.SetAPIKey("test-key-other")
+	newFlows(gw, 1)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, gw.CACertPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := startArgs(t, []string{
+		"--unifi-url=" + gw.URL, "--unifi-ca-file=" + ca, "--listen=127.0.0.1:0", "--poll-interval=50ms", "--output=stdout", "--log-level=debug",
+	}, map[string]string{"UFE_UNIFI_API_KEY": gwKey})
+
+	time.Sleep(1500 * time.Millisecond) // about 30 poll intervals
+	polls := e.sum("unifi_flow_exporter_poll_duration_seconds_count")
+	if polls < 15 {
+		t.Fatalf("only %v polls ran: the test proves nothing", polls)
+	}
+	if n := len(gw.Requests()); n < 1 || n > 9 {
+		t.Errorf("%d requests to the gateway in %v polls: the back-off is not in effect", n, polls)
+	}
+	if got := e.sum("unifi_flow_exporter_poll_errors_total"); got < 15 {
+		t.Errorf("poll errors = %v", got)
+	}
+	logs := e.stderr.String()
+	if !strings.Contains(logs, "API key") {
+		t.Errorf("the log does not say the API key was refused:\n%s", logs)
+	}
+	for _, bad := range []string{gwKey, "test-key-other"} {
+		if strings.Contains(logs, bad) {
+			t.Errorf("logs contain a key %q:\n%s", bad, logs)
+		}
+	}
+	for _, r := range gw.Requests() {
+		if r != flowRequest {
+			t.Errorf("unexpected request %q", r)
+		}
+	}
+	gw.SetAPIKey(gwKey) // recovery
+	waitFor(t, "the flow after the key became valid", func() bool { return len(e.stdoutLines()) == 1 })
+	if code := e.stop(); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+}
+
+func TestAPIKeyConfigurationErrorsExitNonZero(t *testing.T) {
+	base := map[string]string{"UFE_UNIFI_URL": "https://192.0.2.1"}
+	cases := map[string]struct {
+		extra map[string]string
+		want  []string
+	}{
+		"both":    {map[string]string{"UFE_UNIFI_API_KEY": gwKey, "UFE_UNIFI_USERNAME": "u", "UFE_UNIFI_PASSWORD": gwPass}, []string{"UFE_UNIFI_API_KEY", "UFE_UNIFI_USERNAME", "UFE_UNIFI_PASSWORD"}},
+		"neither": {nil, []string{"UFE_UNIFI_API_KEY", "UFE_UNIFI_USERNAME", "UFE_UNIFI_PASSWORD"}},
+	}
+	for name, c := range cases {
+		envs := map[string]string{}
+		for k, v := range base {
+			envs[k] = v
+		}
+		for k, v := range c.extra {
+			envs[k] = v
+		}
+		var out, errb syncBuf
+		if code := run(context.Background(), nil, func(k string) string { return envs[k] }, &out, &errb); code != exitConfig {
+			t.Errorf("%s: exit code %d, want %d", name, code, exitConfig)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(errb.String(), w) {
+				t.Errorf("%s: stderr does not name %s: %q", name, w, errb.String())
+			}
+		}
+		for _, secret := range []string{gwKey, gwPass} {
+			if strings.Contains(errb.String(), secret) {
+				t.Errorf("%s: stderr contains a secret: %q", name, errb.String())
+			}
+		}
+	}
+}
+
+func TestPrintConfigHidesAPIKey(t *testing.T) {
+	envs := map[string]string{"UFE_UNIFI_URL": "https://192.0.2.1", "UFE_UNIFI_API_KEY": gwKey}
+	var out, errb syncBuf
+	if code := run(context.Background(), []string{"--print-config"}, func(k string) string { return envs[k] }, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if strings.Contains(out.String(), gwKey) || !strings.Contains(out.String(), "unifi-api-key = ***") {
+		t.Errorf("--print-config:\n%s", out.String())
+	}
+	out, errb = syncBuf{}, syncBuf{}
+	run(context.Background(), []string{"--help"}, func(string) string { return "" }, &out, &errb)
+	if strings.Contains(out.String(), gwKey) || !strings.Contains(out.String(), "UFE_UNIFI_API_KEY") {
+		t.Errorf("--help does not document the key option or shows a key")
+	}
+}
+
+func TestStartupLogMasksAPIKey(t *testing.T) {
+	gw := fakegw.New(t)
+	gw.SetAPIKey(gwKey)
+	e := startKey(t, gw, nil)
+	e.waitPolls(1)
+	_ = e.stop()
+	logs := e.stderr.String()
+	if strings.Contains(logs, gwKey) || !strings.Contains(logs, `"unifi-api-key":"***"`) {
+		t.Errorf("start-up log:\n%s", logs)
+	}
+}

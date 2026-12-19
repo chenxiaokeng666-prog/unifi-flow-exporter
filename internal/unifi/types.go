@@ -13,6 +13,7 @@ type Config struct {
 	BaseURL            string // e.g. https://192.0.2.1
 	PathPrefix         string // "/proxy/network" or ""
 	Username, Password string
+	APIKey             string // sent in the X-API-KEY header instead of logging in; cannot be combined with Username or Password
 	CAFile             string
 	ServerName         string        // name the certificate is checked against (and sent as SNI); default: the host of BaseURL
 	CertFingerprint    string        // SHA-256 of the leaf certificate in hex (colons, case ignored); replaces chain and name checks

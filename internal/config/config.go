@@ -30,6 +30,7 @@ type Options struct {
 	Site            string
 	Username        string
 	Password        string
+	APIKey          string // set instead of Username and Password
 	CAFile          string
 	ServerName      string
 	CertFingerprint string // 64 lower-case hex digits, or empty
@@ -72,7 +73,8 @@ var labelName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 var secretFlags = map[string]string{
 	"unifi-password":      "UFE_UNIFI_PASSWORD or UFE_UNIFI_PASSWORD_FILE",
 	"password":            "UFE_UNIFI_PASSWORD or UFE_UNIFI_PASSWORD_FILE",
-	"api-key":             "UFE_UNIFI_PASSWORD or UFE_UNIFI_PASSWORD_FILE (API keys are not supported)",
+	"api-key":             "UFE_UNIFI_API_KEY or UFE_UNIFI_API_KEY_FILE",
+	"unifi-api-key":       "UFE_UNIFI_API_KEY or UFE_UNIFI_API_KEY_FILE",
 	"loki-password":       "UFE_LOKI_BASIC_PASSWORD or UFE_LOKI_BASIC_PASSWORD_FILE",
 	"loki-basic-password": "UFE_LOKI_BASIC_PASSWORD or UFE_LOKI_BASIC_PASSWORD_FILE",
 	"loki-basic-user":     "UFE_LOKI_BASIC_USER",
@@ -253,11 +255,20 @@ func build(v map[string]string) (Options, error) {
 	if !unifi.ValidSite(o.Site) {
 		return o, fmt.Errorf("invalid value %q for --site: use only letters, digits, underscore and hyphen", o.Site)
 	}
-	if o.Username = v["unifi-username"]; o.Username == "" {
-		return o, errors.New("the gateway user name is required: set UFE_UNIFI_USERNAME (or UFE_UNIFI_USERNAME_FILE, or --unifi-username)")
+	o.Username, o.Password, o.APIKey = v["unifi-username"], v["unifi-password"], v["unifi-api-key"]
+	if o.APIKey != "" && !validAPIKey(o.APIKey) {
+		return o, errors.New("UFE_UNIFI_API_KEY (or UFE_UNIFI_API_KEY_FILE) is not a usable key: it must be printable ASCII with no spaces, tabs or line breaks (a file may end with one newline)")
 	}
-	if o.Password = v["unifi-password"]; o.Password == "" {
-		return o, errors.New("the gateway password is required: set UFE_UNIFI_PASSWORD or UFE_UNIFI_PASSWORD_FILE")
+	switch {
+	case o.APIKey != "" && (o.Username != "" || o.Password != ""):
+		return o, errors.New("both an API key (UFE_UNIFI_API_KEY) and a user name or password (UFE_UNIFI_USERNAME, UFE_UNIFI_PASSWORD) are set: use one way to authenticate, not both")
+	case o.APIKey != "":
+	case o.Username == "" && o.Password == "":
+		return o, errors.New("gateway credentials are required: set an API key (UFE_UNIFI_API_KEY or UFE_UNIFI_API_KEY_FILE), or a user name and password (UFE_UNIFI_USERNAME and UFE_UNIFI_PASSWORD or UFE_UNIFI_PASSWORD_FILE)")
+	case o.Username == "":
+		return o, errors.New("the gateway user name is required: set UFE_UNIFI_USERNAME (or UFE_UNIFI_USERNAME_FILE, or --unifi-username), or authenticate with an API key (UFE_UNIFI_API_KEY)")
+	case o.Password == "":
+		return o, errors.New("the gateway password is required: set UFE_UNIFI_PASSWORD or UFE_UNIFI_PASSWORD_FILE, or authenticate with an API key (UFE_UNIFI_API_KEY)")
 	}
 	o.CAFile, o.ServerName = v["unifi-ca-file"], strings.TrimSpace(v["unifi-server-name"])
 	if fp := strings.TrimSpace(v["unifi-cert-fingerprint"]); fp != "" {
@@ -398,6 +409,18 @@ func build(v map[string]string) (Options, error) {
 	return o, nil
 }
 
+// validAPIKey reports whether k can be sent as a header value: printable ASCII
+// without spaces. Non-ASCII bytes are refused because a key is an ASCII token
+// and a stray byte is most likely a paste or encoding mistake.
+func validAPIKey(k string) bool {
+	for i := 0; i < len(k); i++ {
+		if k[i] <= ' ' || k[i] >= 0x7f {
+			return false
+		}
+	}
+	return k != ""
+}
+
 func duration(v map[string]string, key string) (time.Duration, error) {
 	d, err := time.ParseDuration(strings.TrimSpace(v[key]))
 	if err != nil {
@@ -490,6 +513,7 @@ func (o Options) pairs() [][2]string {
 		"site":                       o.Site,
 		"unifi-username":             secret(o.Username != ""),
 		"unifi-password":             secret(o.Password != ""),
+		"unifi-api-key":              secret(o.APIKey != ""),
 		"unifi-ca-file":              o.CAFile,
 		"unifi-server-name":          o.ServerName,
 		"unifi-cert-fingerprint":     o.CertFingerprint,

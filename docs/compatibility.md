@@ -16,6 +16,18 @@ If the gateway's answer stops looking like a flow list, the exporter fails the p
 Reports for other models and versions are welcome: open an issue with the model, the Network
 version and what you saw. Do not paste real flow data.
 
+## API key authentication
+
+> **Partly verified.** API key authentication (`UFE_UNIFI_API_KEY`) is implemented, tested
+> against the fake gateway, and has been run once against the gateway model above. What access a
+> key carries is not yet known.
+
+| Question | Status |
+|---|---|
+| Does the flow-list endpoint accept an API key in the `X-API-KEY` header? | Observed once, on the gateway model above: a request carrying only that header, with no login, cookie or CSRF token, got HTTP 200 and the usual response shape. One observation; not repeated on other models or versions. |
+| Does the exporter work in key mode against a real gateway? | Run once, on the gateway model above, with a key created by an administrator account: 5 minutes, 6 polls, no poll errors, 221 blocked flows exported, clean shutdown. Not repeated on other models or versions, and not run for longer. |
+| What access does a key carry, and can a view-only account create one? | Unverified. The key used in the run above was created by an administrator account; a key created by a view-only account has not been tried. If only an administrator can create one, a key grants more than the view-only password does. |
+
 ## What the gateway provides
 
 Measured on one home network over 24 hours (about 22,500 flow records) and a two-hour sampling run.

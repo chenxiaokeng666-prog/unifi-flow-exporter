@@ -5,6 +5,7 @@ package fakegw
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -38,6 +39,8 @@ type Server struct {
 	failN    int
 	failCode int
 	requests []string
+	headers  []http.Header
+	apiKey   string
 }
 
 // New starts a TLS fake gateway, closed by t.Cleanup. Default credentials are
@@ -63,6 +66,15 @@ func (s *Server) SetCredentials(user, pass string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.user, s.pass = user, pass
+}
+
+// SetAPIKey switches the flow endpoint to API key authentication: a request
+// is accepted only with this key in the X-API-KEY header, and answers 401
+// otherwise, whatever session it carries. An empty key turns the mode off.
+func (s *Server) SetAPIKey(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apiKey = key
 }
 
 // Put inserts or replaces flows by ID. Times are held at millisecond precision.
@@ -109,6 +121,14 @@ func (s *Server) Requests() []string {
 	return append([]string(nil), s.requests...)
 }
 
+// RequestHeaders returns the headers of every request received, in the order
+// of Requests.
+func (s *Server) RequestHeaders() []http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]http.Header(nil), s.headers...)
+}
+
 func randHex() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
@@ -119,6 +139,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, r.Method+" "+r.URL.Path)
+	s.headers = append(s.headers, r.Header.Clone())
 	switch r.URL.Path {
 	case "/api/auth/login":
 		s.login(w, r)
@@ -191,14 +212,21 @@ func (s *Server) flowList(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fake gateway failure", s.failCode)
 		return
 	}
-	csrf, ok := s.session(r)
-	if !ok {
-		http.Error(w, `{"message":"unauthorized"}`, http.StatusUnauthorized)
-		return
-	}
-	if r.Header.Get("X-Csrf-Token") != csrf {
-		http.Error(w, `{"message":"missing or wrong CSRF token"}`, http.StatusForbidden)
-		return
+	if s.apiKey != "" {
+		if got := r.Header.Get("X-API-KEY"); subtle.ConstantTimeCompare([]byte(got), []byte(s.apiKey)) != 1 {
+			http.Error(w, `{"message":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+	} else {
+		csrf, ok := s.session(r)
+		if !ok {
+			http.Error(w, `{"message":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("X-Csrf-Token") != csrf {
+			http.Error(w, `{"message":"missing or wrong CSRF token"}`, http.StatusForbidden)
+			return
+		}
 	}
 	var q flowQuery
 	raw, _ := io.ReadAll(r.Body)
