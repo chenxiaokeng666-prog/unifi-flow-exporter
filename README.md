@@ -72,8 +72,10 @@ container log. Replace the example values. The password goes in a file that only
 and the container runs as your user so it can read that file and write the state directory.
 
 ```sh
-mkdir -p ufe/state && cd ufe
-( umask 077 && cat > unifi_password )   # type or paste the password, then press Ctrl-D
+mkdir -p ufe/state && cd ufe   # the commands below run from this directory
+# Asks for the password without showing it, and saves it in a file only you can read.
+( umask 077; printf 'Gateway password: '; stty -echo; IFS= read -r pw; stty echo; echo
+  printf '%s' "$pw" > unifi_password )
 docker run -d --name unifi-flow-exporter \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/unifi_password:/run/secrets/unifi_password:ro" \

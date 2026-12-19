@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a change or an addition
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste real flow data, addresses, device names or domains. Describe them, or use
+        example values (192.0.2.1, example.com).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation or problem, not the solution yet.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: The change you have in mind, and any alternatives you considered.
+    validations:
+      required: true
+  - type: input
+    id: gateway
+    attributes:
+      label: Gateway model and Network version
+      description: Only if it matters for the request.
