@@ -87,7 +87,7 @@ container log. Replace the example values. The password goes in a file that only
 and the container runs as your user so it can read that file and write the state directory.
 
 ```sh
-mkdir -p ufe/state && cd ufe   # the commands below run from this directory
+mkdir -p ufe/state && cd ufe   # the commands below run from this directory; run them in a subshell, ( ... ), to keep your shell where it is
 # Asks for the password without showing it, and saves it in a file only you can read.
 ( umask 077; printf 'Gateway password: '; stty -echo; IFS= read -r pw; stty echo; echo
   printf '%s' "$pw" > unifi_password )
@@ -159,8 +159,12 @@ Neither the password nor the key is accepted as a flag. A key the gateway refuse
 
 ## Creating a view-only UniFi user
 
-Create a local user on the gateway with a view-only role for the Network application (not an
-administrator), and give it a long random password. The exporter sends only the
+Create a local user on the gateway with the **View Only** role (not **Full Access** or another
+administrator role), and give it a long random password. In the Network application, people and
+their roles are managed on the **People** page; when adding a person, switch on **Local Account
+Only** to give it a user name and password, and choose **View Only** under **Roles**. These names
+follow Ubiquiti's documentation of users and roles on UniFi OS; the menus of a particular Network
+10.x build have not been checked against a gateway for this README. The exporter sends only the
 login, logout and traffic-flows requests, so it needs no write permission, and a view-only role
 means a leaked password cannot change your network.
 
@@ -242,9 +246,9 @@ beats the environment, and the environment beats the default. Run `unifi-flow-ex
 <!-- options:start -->
 | Option | Flag | Environment variable | Default | Description |
 | --- | --- | --- | --- | --- |
-| unifi-url | `--unifi-url` | `UFE_UNIFI_URL` |  | Address of the gateway, for example `https://192.0.2.1`. Required. |
+| unifi-url | `--unifi-url` | `UFE_UNIFI_URL` |  | Address of the gateway, for example `https://192.0.2.1`. Required. Must not contain a path; a path in front of the API goes in `--unifi-path-prefix`. |
 | unifi-path-prefix | `--unifi-path-prefix` | `UFE_UNIFI_PATH_PREFIX` | `/proxy/network` | Path in front of the gateway's network API; set to `/` for a standalone controller (an empty value means unset). |
-| site | `--site` | `UFE_SITE` | `default` | UniFi site to read. |
+| site | `--site` | `UFE_SITE` | `default` | UniFi site to read. Only letters, digits, underscore and hyphen are allowed. |
 | unifi-username | `--unifi-username` | `UFE_UNIFI_USERNAME` or `UFE_UNIFI_USERNAME_FILE` |  | Gateway user name. Required unless an API key is set. Shown masked in the configuration. |
 | unifi-password |  | `UFE_UNIFI_PASSWORD` or `UFE_UNIFI_PASSWORD_FILE` |  | Gateway password. Required unless an API key is set. Environment or file only, never a flag. |
 | unifi-api-key |  | `UFE_UNIFI_API_KEY` or `UFE_UNIFI_API_KEY_FILE` |  | Gateway API key, used instead of the user name and password (set one way or the other, not both). Sent in the `X-API-KEY` header; the exporter does not log in. Environment or file only, never a flag. |
